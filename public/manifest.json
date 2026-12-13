@@ -1,0 +1,9 @@
+{
+  "name": "oko學單字",
+  "short_name": "oko學單字",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0f172a",
+  "theme_color": "#4f46e5",
+  "description": "歷屆學測英文單字與片語背誦卡、錯題本、真題總表與即時對決系統"
+}

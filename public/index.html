@@ -1,0 +1,708 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>oko學單字</title>
+  <link rel="manifest" href="/manifest.json" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;700&family=Noto+Sans+TC:wght@400;500;700;900&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <!-- Top Navigation Bar -->
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand" id="brandHome">
+        <div class="brand-logo">EN</div>
+        <div>
+          <div class="brand-title">oko學單字</div>
+        </div>
+      </div>
+
+      <nav class="nav-tabs" role="tablist">
+        <button class="nav-tab active" data-tab="flashcard">背單字卡</button>
+        <button class="nav-tab" data-tab="directory">單字片語總表</button>
+        <button class="nav-tab" data-tab="mistakes">
+          錯題本 <span class="nav-badge" id="mistakeCountBadge">0</span>
+        </button>
+        <button class="nav-tab nav-tab-duel" data-tab="duel">對決系統</button>
+      </nav>
+
+      <div class="topbar-actions">
+        <button class="icon-btn" id="openSettingsBtn" title="學習與字卡設定">設定</button>
+        <button class="profile-pill" id="openProfileBtn">
+          <span class="avatar-circle" id="topAvatar" style="background:#6366f1">U</span>
+          <span id="topNickname">登入 / 帳號</span>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <!-- Loading Overlay -->
+  <div class="loading-screen" id="loadingScreen">
+    <div class="spinner"></div>
+    <div class="loading-text">正在載入 83～115 學測真題單字與片語庫…</div>
+  </div>
+
+  <!-- Main Content Container -->
+  <main class="container" id="appMain" hidden>
+
+    <!-- ================================================================== -->
+    <!-- TAB 1: FLASHCARDS (背單字 / 片語卡 + Hashtag 篩選系統)               -->
+    <!-- ================================================================== -->
+    <section class="tab-panel active" id="panel-flashcard">
+      <div class="flashcard-layout">
+        <!-- Collapsible Hashtag Filter Sidebar / Drawer -->
+        <aside class="hashtag-panel card">
+          <div class="panel-header-row">
+            <h3>選擇背誦範圍（Hashtags）</h3>
+            <button class="btn-link" id="toggleHashtagCollapse">收合篩選</button>
+          </div>
+
+          <div id="hashtagBody">
+            <!-- Quick Presets -->
+            <div class="filter-group">
+              <div class="filter-label">快速範圍組合</div>
+              <div class="preset-row">
+                <button class="chip chip-preset" data-preset="all">全選所有範圍</button>
+                <button class="chip chip-preset" data-preset="108">108新課綱</button>
+                <button class="chip chip-preset" data-preset="recent10">近10年 (106-115)</button>
+                <button class="chip chip-preset" data-preset="recent5">近5年 (111-115)</button>
+                <button class="chip chip-preset" data-preset="tested">歷屆考點選項</button>
+                <button class="chip chip-preset" data-preset="clear">重設</button>
+              </div>
+            </div>
+
+            <!-- Type: Word & Phrase -->
+            <div class="filter-group">
+              <div class="filter-label">題型類別（單字 / 片語）</div>
+              <div class="chip-wrap" id="fcTypeChips">
+                <button class="chip active" data-type="word">#單字</button>
+                <button class="chip active" data-type="phrase">#片語</button>
+              </div>
+            </div>
+
+            <!-- Difficulty Level 1~6 -->
+            <div class="filter-group">
+              <div class="filter-label">
+                <span>難度分級（可複選，不選＝全選）</span>
+                <button class="btn-mini" id="fcSelectAllLevels">全選級別</button>
+              </div>
+              <div class="chip-wrap" id="fcLevelChips">
+                <button class="chip" data-tag="#Level1">#Level1</button>
+                <button class="chip" data-tag="#Level2">#Level2</button>
+                <button class="chip" data-tag="#Level3">#Level3</button>
+                <button class="chip" data-tag="#Level4">#Level4</button>
+                <button class="chip" data-tag="#Level5">#Level5</button>
+                <button class="chip" data-tag="#Level6">#Level6</button>
+              </div>
+            </div>
+
+            <!-- Special Tags -->
+            <div class="filter-group">
+              <div class="filter-label">考卷定位與課綱標籤</div>
+              <div class="chip-wrap" id="fcRoleChips">
+                <button class="chip" data-tag="#108課綱">#108課綱</button>
+                <button class="chip" data-tag="#近10年">#近10年</button>
+                <button class="chip" data-tag="#考點選項">#考點選項</button>
+                <button class="chip" data-tag="#歷屆正解">#歷屆正解</button>
+                <button class="chip" data-tag="#文章出現">#文章出現</button>
+                <button class="chip" data-tag="#高頻必背">#高頻必背(≥5次)</button>
+              </div>
+            </div>
+
+            <!-- Exam Year Hashtags (83~115) -->
+            <div class="filter-group">
+              <div class="filter-label">
+                <span>出現學測年份（83～115 學測）</span>
+                <div>
+                  <button class="btn-mini" id="fcSelectAllYears">全選年份</button>
+                  <button class="btn-mini" id="fcClearYears">不限年份</button>
+                </div>
+              </div>
+              <div class="chip-wrap year-scroll" id="fcYearChips"></div>
+            </div>
+
+            <div class="pool-summary-bar">
+              <div>符合條件：<strong id="fcPoolCount">0</strong> 題</div>
+              <div style="display:flex;gap:8px;">
+                <button class="btn btn-secondary btn-sm" id="fcShuffleBtn">重新洗牌</button>
+                <button class="btn btn-primary btn-sm" id="fcApplyBtn">開始背誦</button>
+              </div>
+            </div>
+          </div>
+        </aside>
+
+        <!-- Main Flashcard Stage -->
+        <div class="flashcard-stage">
+          <!-- Mode Banner -->
+          <div class="study-mode-bar card">
+            <div class="study-mode-info">
+              <span class="mode-pill" id="fcModeBadge">一般背誦模式</span>
+              <span class="progress-text" id="fcProgressText">第 1 / 1 張</span>
+            </div>
+            <div class="quick-setting-toggle">
+              <label class="switch-label" title="開啟後會在單字卡上顯示頭尾字母與底線標示字長（如 a _ _ _ e）">
+                <input type="checkbox" id="quickOutlineToggle" />
+                <span>頭尾字母＋底線字長</span>
+              </label>
+              <button class="btn btn-outline btn-sm" id="exitMistakeStudyBtn" hidden>返回一般題庫</button>
+            </div>
+          </div>
+
+          <!-- Flashcard Box -->
+          <div class="flashcard-card card" id="flashcardBox">
+            <div class="fc-top-meta">
+              <div class="fc-tags" id="fcCardTags"></div>
+              <div class="fc-top-right">
+                <button class="btn-bookmark" id="fcToggleMistakeBtn" title="加入或移出錯題本">+ 加入錯題本</button>
+              </div>
+            </div>
+
+            <!-- Chinese Meaning & Word Form / POS -->
+            <div class="fc-prompt-area">
+              <div class="fc-pos-badge" id="fcPos">n.</div>
+              <div class="fc-zh-meaning" id="fcZh">載入中…</div>
+            </div>
+
+            <!-- Optional Head/Tail + Underscore Word Length Display OR Progressive Letter Hint -->
+            <div class="fc-pattern-box" id="fcPatternBox" hidden>
+              <span class="fc-pattern-text" id="fcPatternText">a _ _ _ e</span>
+            </div>
+
+            <!-- Hint Buttons Row -->
+            <div class="fc-hints-bar">
+              <button class="btn-hint" id="hintSentenceBtn" type="button">顯示範例句（挖空）</button>
+              <button class="btn-hint" id="hintAudioBtn" type="button">發音提示</button>
+              <button class="btn-hint" id="hintLetterBtn" type="button">字母提示</button>
+            </div>
+
+            <!-- Cloze Example Sentence Drawer -->
+            <div class="fc-cloze-box" id="fcClozeBox" hidden>
+              <div class="fc-cloze-header">
+                <span>歷屆學測／教材挖空範例句</span>
+                <span class="fc-cloze-source" id="fcClozeSource"></span>
+              </div>
+              <div class="fc-cloze-text" id="fcClozeText"></div>
+            </div>
+
+            <!-- Spelling Input Form -->
+            <form class="fc-input-row" id="fcForm" autocomplete="off">
+              <input
+                type="text"
+                id="fcInput"
+                class="fc-input"
+                placeholder="請輸入英文單字或片語拼字（按 Enter 送出）…"
+                autocapitalize="off"
+                autocomplete="off"
+                autocorrect="off"
+                spellcheck="false"
+              />
+              <button type="submit" class="btn btn-primary" id="fcSubmitBtn">批改答案</button>
+              <button type="button" class="btn btn-secondary" id="fcGiveUpBtn">看答案</button>
+            </form>
+
+            <!-- Answer Feedback & Auto-Mistake Opt-Out Toast -->
+            <div class="fc-feedback" id="fcFeedback" hidden>
+              <div class="fc-feedback-main" id="fcFeedbackMain"></div>
+              <div class="fc-answer-reveal">
+                <div class="fc-answer-word-row">
+                  <span class="fc-answer-word" id="fcAnswerWord"></span>
+                  <span class="fc-answer-phonetic" id="fcAnswerPhonetic"></span>
+                  <button type="button" class="btn-audio-sm" id="fcAnswerSpeakBtn">朗讀</button>
+                </div>
+                <div class="fc-full-example" id="fcFullExample"></div>
+                <div class="fc-appearances-mini" id="fcAppearancesMini"></div>
+              </div>
+
+              <div class="fc-mistake-notice" id="fcMistakeNotice" hidden>
+                <span id="fcMistakeNoticeText">答錯已自動加入錯題本</span>
+                <button type="button" class="btn btn-warn-outline btn-sm" id="fcUndoMistakeBtn">這次不要加入</button>
+              </div>
+              <div class="fc-mistake-mastered" id="fcMistakeMastered" hidden>
+                <span>你在錯題本模式答對了這題，要把這個字從錯題本刪掉嗎？</span>
+                <button type="button" class="btn btn-danger-outline btn-sm" id="fcDeleteFromMistakeBtn">從錯題本刪掉</button>
+              </div>
+            </div>
+
+            <!-- Card Navigation Footer -->
+            <div class="fc-nav-footer">
+              <button type="button" class="btn btn-outline" id="fcPrevBtn">上一張</button>
+              <div class="fc-session-stats">
+                <span class="stat-ok">答對 <strong id="fcCorrectCount">0</strong></span>
+                <span class="stat-err">答錯 <strong id="fcWrongCount">0</strong></span>
+              </div>
+              <button type="button" class="btn btn-primary" id="fcNextBtn">下一張</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ================================================================== -->
+    <!-- TAB 2: MASTER VOCABULARY & PHRASE DIRECTORY (單字片語總表)         -->
+    <!-- ================================================================== -->
+    <section class="tab-panel" id="panel-directory">
+      <div class="card directory-controls">
+        <div class="dir-header">
+          <div>
+            <h2>歷屆學測單字與片語總表</h2>
+            <p class="muted">點擊任一「學測年份＋題號」標籤即可直接檢視大考中心原題與標準答案</p>
+          </div>
+          <div class="dir-count-pill">符合篩選：<strong id="dirTotalMatched">0</strong> 筆</div>
+        </div>
+
+        <div class="dir-filters-grid">
+          <div class="form-field">
+            <label>關鍵字搜尋（英文或中文意思）</label>
+            <input type="search" id="dirSearchInput" placeholder="搜尋單字、片語或中文…" />
+          </div>
+
+          <div class="form-field">
+            <label>類別</label>
+            <select id="dirTypeSelect">
+              <option value="all">全部（單字＋片語）</option>
+              <option value="word">僅單字 (#單字)</option>
+              <option value="phrase">僅片語 (#片語)</option>
+            </select>
+          </div>
+
+          <div class="form-field">
+            <label>難度分級</label>
+            <select id="dirLevelSelect">
+              <option value="all">全部難度 (Level 1~6)</option>
+              <option value="1">Level 1</option>
+              <option value="2">Level 2</option>
+              <option value="3">Level 3</option>
+              <option value="4">Level 4</option>
+              <option value="5">Level 5</option>
+              <option value="6">Level 6</option>
+            </select>
+          </div>
+
+          <div class="form-field">
+            <label>學測年份 / 課綱範圍</label>
+            <select id="dirYearSelect">
+              <option value="all">歷屆全部 (83~115學測)</option>
+              <option value="108">108新課綱 (111~115學測)</option>
+              <option value="recent10">近 10 年學測 (106~115學測)</option>
+              <option value="recent5">近 5 年學測 (111~115學測)</option>
+            </select>
+          </div>
+
+          <div class="form-field">
+            <label>出現位置角色</label>
+            <select id="dirRoleSelect">
+              <option value="all">整份試卷（選項＋文章）</option>
+              <option value="option">曾為考點選項 (#考點選項)</option>
+              <option value="answer">曾為歷屆正解 (#歷屆正解)</option>
+              <option value="passage">曾於文章題幹出現 (#文章出現)</option>
+            </select>
+          </div>
+
+          <div class="form-field">
+            <label>出現次數篩選（例如 &gt; 2）</label>
+            <div class="min-count-group">
+              <select id="dirFreqPreset">
+                <option value="0">全部（≥ 1 次）</option>
+                <option value="1">&gt; 1 次（≥ 2 次）</option>
+                <option value="2">&gt; 2 次（≥ 3 次）</option>
+                <option value="4">&gt; 4 次（≥ 5 次）</option>
+                <option value="9">&gt; 9 次（≥ 10 次）</option>
+                <option value="custom">自訂 &gt; N 次…</option>
+              </select>
+              <input type="number" id="dirCustomFreq" min="0" max="500" value="2" class="custom-freq-input" hidden title="出現次數大於此數字" />
+            </div>
+          </div>
+
+          <div class="form-field">
+            <label>排序方式</label>
+            <select id="dirSortSelect">
+              <option value="freq_desc">出現過次數（高 → 低）</option>
+              <option value="freq_asc">出現過次數（低 → 高）</option>
+              <option value="opt_desc">考點選項次數（高 → 低）</option>
+              <option value="level_desc">難度分級（Level 6 → 1）</option>
+              <option value="level_asc">難度分級（Level 1 → 6）</option>
+              <option value="az">字母順序（A → Z）</option>
+              <option value="za">字母順序（Z → A）</option>
+              <option value="year_desc">最新出現年份（115 → 83）</option>
+            </select>
+          </div>
+        </div>
+      </div>
+
+      <!-- Directory List -->
+      <div class="directory-list" id="directoryList"></div>
+
+      <!-- Pagination -->
+      <div class="pagination-bar card" id="dirPagination">
+        <button class="btn btn-outline btn-sm" id="dirPrevPage">上一頁</button>
+        <span id="dirPageInfo">第 1 / 1 頁</span>
+        <button class="btn btn-outline btn-sm" id="dirNextPage">下一頁</button>
+      </div>
+    </section>
+
+    <!-- ================================================================== -->
+    <!-- TAB 3: MISTAKE NOTEBOOK (刷錯題本)                                 -->
+    <!-- ================================================================== -->
+    <section class="tab-panel" id="panel-mistakes">
+      <div class="card mistakes-header-card">
+        <div class="mistakes-header-row">
+          <div>
+            <h2>我的錯題本</h2>
+            <p class="muted">答錯時會自動加入（當下可點「這次不要加入」）；刷過學會後可隨時從錯題本刪除。</p>
+          </div>
+          <div class="mistakes-actions">
+            <button class="btn btn-primary" id="practiceMistakesBtn">用 Flashcard 刷錯題本</button>
+            <button class="btn btn-danger-outline" id="clearAllMistakesBtn">清空錯題本</button>
+          </div>
+        </div>
+      </div>
+
+      <div id="mistakesEmptyState" class="card empty-state">
+        <h3>目前錯題本是空的</h3>
+        <p class="muted" style="margin-top:8px;">去「背單字卡」練習答錯時會自動收錄，你也可以在「單字片語總表」點擊任一單字旁的「加入錯題本」按鈕手動加入。</p>
+      </div>
+
+      <div class="directory-list" id="mistakesList"></div>
+    </section>
+
+    <!-- ================================================================== -->
+    <!-- TAB 4: GEOGUESSR MULTIPLAYER DUEL SYSTEM (對決系統)                -->
+    <!-- ================================================================== -->
+    <section class="tab-panel" id="panel-duel">
+      <!-- View A: Duel Home -->
+      <div id="duelHomeView" class="duel-home-grid">
+        <div class="card duel-hero-card">
+          <div class="duel-badge">GEOGUESSR DUELS 風格即時對戰</div>
+          <h2>學測單字片語對決競技場</h2>
+          <p class="muted">
+            雙方無任何提示正面交鋒！在 <strong>6000 HP 血量制</strong>中，先拼出正解將觸發對手 <strong>10 秒緊急倒數</strong>，依速度差距與後期回合倍率（最高 3x）重創對手血條；也可切換為<strong>固定局數積分制</strong>。
+          </p>
+
+          <div class="duel-profile-box" id="duelProfileSummary"></div>
+
+          <div class="duel-entry-actions">
+            <button class="btn btn-duel-create btn-lg" id="createDuelRoomBtn">建立對決房間（當房主）</button>
+            <div class="join-code-box">
+              <input type="text" id="joinRoomCodeInput" maxlength="6" placeholder="輸入 6 碼房號" />
+              <button class="btn btn-primary" id="joinDuelRoomBtn">加入房間</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="card duel-open-rooms-card">
+          <div class="panel-header-row">
+            <h3>等待中的公開房間</h3>
+            <button class="btn-mini" id="refreshRoomsBtn">重新整理</button>
+          </div>
+          <div id="openRoomsList" class="open-rooms-list">
+            <div class="muted">目前沒有等待中的公開房間，立即建立一間邀請朋友或與 AI 對手對決吧！</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- View B: Room Lobby -->
+      <div id="duelLobbyView" class="card duel-lobby-card" hidden>
+        <div class="lobby-top-bar">
+          <div>
+            <span class="muted">對決房號</span>
+            <div class="room-code-display">
+              <strong id="lobbyRoomCode">------</strong>
+              <button class="btn btn-outline btn-sm" id="copyRoomCodeBtn">複製房號</button>
+              <button class="btn btn-outline btn-sm" id="copyRoomLinkBtn">複製邀請連結</button>
+            </div>
+          </div>
+          <button class="btn btn-danger-outline btn-sm" id="leaveRoomBtn">離開房間</button>
+        </div>
+
+        <div class="lobby-vs-row" id="lobbyPlayersRow"></div>
+
+        <div class="lobby-settings-box" id="lobbySettingsBox">
+          <div class="panel-header-row">
+            <h3>對決規則與題庫範圍設定 <span class="muted" id="hostOnlyHint">（房主可調整）</span></h3>
+            <span class="dir-count-pill">題庫符合：<strong id="duelPoolCount">0</strong> 題</span>
+          </div>
+
+          <div class="duel-config-grid">
+            <div class="form-field">
+              <label>對決模式</label>
+              <select id="duelModeSelect">
+                <option value="hp">GeoGuessr 6000 HP 血量對決制（後期倍率提升）</option>
+                <option value="score">固定局數積分對決制（比總分）</option>
+              </select>
+            </div>
+
+            <div class="form-field">
+              <label>每題作答時間</label>
+              <select id="duelTimeSelect">
+                <option value="15">15 秒（極速高壓）</option>
+                <option value="20">20 秒</option>
+                <option value="25" selected>25 秒（標準推薦）</option>
+                <option value="35">35 秒</option>
+                <option value="45">45 秒</option>
+                <option value="60">60 秒</option>
+              </select>
+            </div>
+
+            <div class="form-field">
+              <label>局數上限</label>
+              <select id="duelRoundsSelect">
+                <option value="5">5 局</option>
+                <option value="10" selected>10 局</option>
+                <option value="15">15 局</option>
+                <option value="20">20 局</option>
+                <option value="0">無限局數（直到一方 0 HP 倒下）</option>
+              </select>
+            </div>
+
+            <div class="form-field">
+              <label>收錄類別</label>
+              <div class="inline-checks">
+                <label><input type="checkbox" id="duelIncWords" checked /> 單字</label>
+                <label><input type="checkbox" id="duelIncPhrases" checked /> 片語</label>
+              </div>
+            </div>
+          </div>
+
+          <div class="filter-group" style="margin-top:12px;">
+            <div class="filter-label">選擇對決範圍 Hashtags（不勾選特定級別或年份＝全範圍）</div>
+            <div class="preset-row" style="margin-bottom:8px;">
+              <button type="button" class="chip duel-preset" data-preset="all">全部學測範圍</button>
+              <button type="button" class="chip duel-preset" data-preset="108">108新課綱</button>
+              <button type="button" class="chip duel-preset" data-preset="recent10">近10年學測</button>
+              <button type="button" class="chip duel-preset" data-preset="tested">僅歷屆考點選項</button>
+            </div>
+            <div class="chip-wrap" id="duelTagChips">
+              <button type="button" class="chip" data-tag="#Level1">#Level1</button>
+              <button type="button" class="chip" data-tag="#Level2">#Level2</button>
+              <button type="button" class="chip" data-tag="#Level3">#Level3</button>
+              <button type="button" class="chip" data-tag="#Level4">#Level4</button>
+              <button type="button" class="chip" data-tag="#Level5">#Level5</button>
+              <button type="button" class="chip" data-tag="#Level6">#Level6</button>
+              <button type="button" class="chip" data-tag="#108課綱">#108課綱</button>
+              <button type="button" class="chip" data-tag="#近10年">#近10年</button>
+              <button type="button" class="chip" data-tag="#考點選項">#考點選項</button>
+              <button type="button" class="chip" data-tag="#歷屆正解">#歷屆正解</button>
+              <button type="button" class="chip" data-tag="#高頻必背">#高頻必背</button>
+            </div>
+            <details class="duel-year-details">
+              <summary>展開指定單一學測年份 Hashtags（83～115 學測）</summary>
+              <div class="chip-wrap" id="duelYearChips" style="margin-top:8px;"></div>
+            </details>
+          </div>
+        </div>
+
+        <div class="lobby-footer-actions">
+          <div id="botControlsBox" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+            <button class="btn btn-primary" id="practiceWhileWaitingBtn">等待對手時：開始 AI 練習對戰（依 Rating 強度）</button>
+            <select id="botDiffSelect" class="bot-diff-select">
+              <option value="rating" selected>AI 難度：依我的 Rating 自動配對</option>
+              <option value="easy">AI 難度：基礎 (Rating 820)</option>
+              <option value="normal">AI 難度：標準 (Rating 1050)</option>
+              <option value="hard">AI 難度：15級分 (Rating 1380)</option>
+            </select>
+            <button class="btn btn-secondary" id="addBotBtn">加入排位 AI 對手</button>
+            <button class="btn btn-outline" id="removeBotBtn" hidden>移除 AI 對手</button>
+          </div>
+          <button class="btn btn-duel-create btn-lg" id="startDuelMatchBtn">開始對決</button>
+        </div>
+      </div>
+
+      <!-- View C: Live Duel Arena -->
+      <div id="duelArenaView" class="duel-arena-wrap" hidden>
+        <div id="duelPracticeBanner" class="card" hidden style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;padding:12px 18px;margin-bottom:12px;border-color:#6366f1;">
+          <div>
+            <strong style="color:#a5b4fc;">等待室 AI 陪練模式（不計勝負與 Rating）</strong>
+            <span class="muted" id="duelPracticeRoomHint" style="margin-left:8px;">房號仍開放等待中，真人對手加入時將自動返回房間開戰</span>
+          </div>
+          <button type="button" class="btn btn-outline btn-sm" id="stopPracticeBtn">結束練習返回等待室</button>
+        </div>
+        <div class="duel-hud card">
+          <div class="duel-player-hud" id="hudLeft"></div>
+          <div class="duel-center-hud">
+            <div class="duel-round-pill" id="duelRoundLabel">ROUND 1</div>
+            <div class="duel-mult-pill" id="duelMultLabel">1.0x 傷害</div>
+            <div class="duel-timer-ring" id="duelTimerBox">
+              <span id="duelTimerSec">25.0</span>
+            </div>
+            <div class="duel-panic-alert" id="duelPanicBanner" hidden>對手已答對！10秒緊急倒數！</div>
+          </div>
+          <div class="duel-player-hud right" id="hudRight"></div>
+        </div>
+
+        <div class="card duel-question-card" id="duelQuestionCard">
+          <div class="duel-no-hint-tag">對決模式：顯示首尾字母與字長底線（無範例句、無發音提示）</div>
+          <div class="duel-q-meta" id="duelQMeta">單字</div>
+          <div class="fc-pos-badge" id="duelQPos">n.</div>
+          <div class="duel-q-zh" id="duelQZh">準備開戰…</div>
+          <div class="fc-pattern-box" id="duelPatternBox" hidden style="margin:12px auto 16px;">
+            <span class="fc-pattern-text" id="duelPatternText">a _ _ _ e</span>
+          </div>
+
+          <form id="duelGuessForm" class="duel-input-row" autocomplete="off">
+            <input
+              type="text"
+              id="duelGuessInput"
+              class="fc-input duel-input"
+              placeholder="輸入英文拼字並按 Enter 搶答！"
+              autocapitalize="off"
+              autocomplete="off"
+              autocorrect="off"
+              spellcheck="false"
+            />
+            <button type="submit" class="btn btn-duel-create" id="duelSubmitBtn">搶答送出</button>
+          </form>
+          <div class="duel-live-status" id="duelLiveStatus"></div>
+
+          <div class="duel-round-summary" id="duelRoundSummary" hidden></div>
+        </div>
+
+        <div class="card duel-finish-card" id="duelFinishCard" hidden></div>
+      </div>
+    </section>
+  </main>
+
+  <!-- ==================================================================== -->
+  <!-- MODAL 1: ORIGINAL GSAT EXAM QUESTION VIEWER                          -->
+  <!-- ==================================================================== -->
+  <div class="modal-backdrop" id="questionModal" hidden>
+    <div class="modal-card modal-lg">
+      <div class="modal-header">
+        <div>
+          <span class="mode-pill" id="qmBadge">115學測</span>
+          <h3 id="qmTitle" style="margin-top:6px;">歷屆學測原題檢視</h3>
+        </div>
+        <button class="modal-close" id="closeQuestionModal" aria-label="關閉">×</button>
+      </div>
+      <div class="modal-body" id="qmBody">
+        <div id="qmPassageBox" class="exam-passage-box" hidden></div>
+        <div id="qmStemBox" class="exam-stem-box"></div>
+        <div id="qmOptionsBox" class="exam-options-list"></div>
+      </div>
+      <div class="modal-footer">
+        <div class="qm-answer-area">
+          <button class="btn btn-primary" id="qmShowAnswerBtn">顯示答案</button>
+          <div class="qm-answer-reveal" id="qmAnswerText" hidden></div>
+        </div>
+        <button class="btn btn-outline" id="qmCloseBtn2">關閉視窗</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================================================================== -->
+  <!-- MODAL 2: SETTINGS                                                    -->
+  <!-- ==================================================================== -->
+  <div class="modal-backdrop" id="settingsModal" hidden>
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3>背單字卡與學習設定</h3>
+        <button class="modal-close" id="closeSettingsModal" aria-label="關閉">×</button>
+      </div>
+      <div class="modal-body">
+        <div class="setting-item">
+          <div>
+            <div class="setting-title">顯示頭尾字母與底線標示字長</div>
+            <div class="muted">開啟後，Flashcard 正面會顯示如 <code>a _ _ _ e</code>（片語如 <code>m _ _ e  u _  f _ r</code>）標示字長與頭尾字母；對決模式中則一律不顯示提示。</div>
+          </div>
+          <input type="checkbox" id="settingShowWordOutline" class="big-checkbox" />
+        </div>
+
+        <div class="setting-item">
+          <div>
+            <div class="setting-title">答題批改後自動發音朗讀</div>
+            <div class="muted">送出答案或翻看解答時，自動朗讀一次該單字或片語。</div>
+          </div>
+          <input type="checkbox" id="settingAutoSpeak" class="big-checkbox" />
+        </div>
+
+        <div class="setting-item">
+          <div>
+            <div class="setting-title">英語發音口音</div>
+            <div class="muted">選擇發音提示與總表朗讀的口音偏好</div>
+          </div>
+          <select id="settingVoiceAccent">
+            <option value="en-US">美式發音 (en-US)</option>
+            <option value="en-GB">英式發音 (en-GB)</option>
+          </select>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-primary" id="saveSettingsBtn">完成設定</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================================================================== -->
+  <!-- MODAL 3: ACCOUNT / NICKNAME / UPLOADABLE PROFILE PICTURE             -->
+  <!-- ==================================================================== -->
+  <div class="modal-backdrop" id="profileModal" hidden>
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3>帳號、暱稱與個人頭像</h3>
+        <button class="modal-close" id="closeProfileModal" aria-label="關閉">×</button>
+      </div>
+      <div class="modal-body">
+        <div class="avatar-preview-banner" id="avatarDropZone">
+          <div class="avatar-circle avatar-xl" id="previewAvatarCircle" style="background:#6366f1">學</div>
+          <div style="flex:1;">
+            <div class="preview-nick" id="previewNicknameText">學測戰士</div>
+            <div class="muted" id="previewStatsText">可上傳個人照片作為頭像，或使用暱稱首字代表頭像。</div>
+            <div class="avatar-upload-actions">
+              <input type="file" id="avatarFileInput" accept="image/*" hidden />
+              <button type="button" class="btn btn-secondary btn-sm" id="uploadAvatarBtn">上傳頭像圖片</button>
+              <button type="button" class="btn btn-outline btn-sm" id="clearAvatarImageBtn" hidden>移除圖片</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="form-field" style="margin-top:12px;">
+          <label>顯示暱稱</label>
+          <input type="text" id="profNicknameInput" maxlength="18" placeholder="輸入你的對決暱稱（例如：英文15級分）" />
+        </div>
+
+        <div class="form-field" style="margin-top:10px;">
+          <label>預設頭像底色（未上傳圖片時顯示）</label>
+          <div class="color-grid" id="avatarColorGrid"></div>
+        </div>
+
+        <!-- Logged-Out Auth Tabs -->
+        <div id="authFormsBox" style="margin-top:16px;">
+          <div class="auth-mode-tabs">
+            <button type="button" class="chip active" data-authmode="quick">快速建立角色</button>
+            <button type="button" class="chip" data-authmode="register">註冊正式帳號</button>
+            <button type="button" class="chip" data-authmode="login">登入既有帳號</button>
+          </div>
+
+          <div id="authCredentialsFields" hidden style="margin-top:12px;">
+            <div class="form-field">
+              <label>帳號名稱（英文或數字）</label>
+              <input type="text" id="authUsernameInput" placeholder="輸入帳號" autocomplete="username" />
+            </div>
+            <div class="form-field" style="margin-top:8px;">
+              <label>密碼</label>
+              <input type="password" id="authPasswordInput" placeholder="輸入密碼" autocomplete="current-password" />
+            </div>
+          </div>
+
+          <div class="auth-error" id="authErrorMsg" hidden></div>
+          <button type="button" class="btn btn-primary" style="width:100%;margin-top:14px;" id="authSubmitBtn">立即啟用角色</button>
+        </div>
+
+        <!-- Logged-In Update / Logout Box -->
+        <div id="loggedInActionsBox" hidden style="margin-top:16px;display:flex;gap:10px;justify-content:space-between;">
+          <button type="button" class="btn btn-danger-outline" id="logoutBtn">登出帳號</button>
+          <button type="button" class="btn btn-primary" id="saveProfileBtn">儲存暱稱與頭像</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast Notification -->
+  <div class="toast-container" id="toastContainer"></div>
+
+  <script src="/app.js"></script>
+</body>
+</html>

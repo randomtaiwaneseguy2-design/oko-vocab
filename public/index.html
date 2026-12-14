@@ -144,8 +144,12 @@
               <span class="mode-pill" id="fcModeBadge">一般背誦模式</span>
               <span class="progress-text" id="fcProgressText">第 1 / 1 張</span>
             </div>
+            <div class="quiz-mode-switch" id="fcQuizModeSwitch" role="group" aria-label="單字卡測驗題型">
+              <button type="button" class="quiz-mode-btn active" data-fcquiz="spelling">看中文拼英文</button>
+              <button type="button" class="quiz-mode-btn" data-fcquiz="mcq">看英文選中文（四選一）</button>
+            </div>
             <div class="quick-setting-toggle">
-              <label class="switch-label" title="開啟後會在單字卡上顯示頭尾字母與底線標示字長（如 a _ _ _ e）">
+              <label class="switch-label" id="quickOutlineWrap" title="開啟後會在單字卡上顯示頭尾字母與底線標示字長（如 a _ _ _ e）">
                 <input type="checkbox" id="quickOutlineToggle" />
                 <span>頭尾字母＋底線字長</span>
               </label>
@@ -162,10 +166,11 @@
               </div>
             </div>
 
-            <!-- Chinese Meaning & Word Form / POS -->
+            <!-- Chinese Meaning or English Word Prompt & Word Form / POS -->
             <div class="fc-prompt-area">
               <div class="fc-pos-badge" id="fcPos">n.</div>
               <div class="fc-zh-meaning" id="fcZh">載入中…</div>
+              <div class="fc-prompt-phonetic muted" id="fcPromptPhonetic" hidden></div>
             </div>
 
             <!-- Optional Head/Tail + Underscore Word Length Display OR Progressive Letter Hint -->
@@ -204,6 +209,18 @@
               <button type="submit" class="btn btn-primary" id="fcSubmitBtn">批改答案</button>
               <button type="button" class="btn btn-secondary" id="fcGiveUpBtn">看答案</button>
             </form>
+
+            <!-- 4-Choice English-to-Chinese Quiz Area -->
+            <div id="fcMcqArea" hidden>
+              <div class="mcq-grid" id="fcMcqGrid"></div>
+              <div class="fc-mcq-footer">
+                <span class="muted">可直接點擊選項，或按鍵盤 1–4 / A–D 作答</span>
+                <div style="display:flex;gap:8px;">
+                  <button type="button" class="btn btn-secondary btn-sm" id="fcMcqGiveUpBtn">看答案</button>
+                  <button type="button" class="btn btn-primary btn-sm" id="fcMcqNextBtn" hidden>下一張 (Enter)</button>
+                </div>
+              </div>
+            </div>
 
             <!-- Answer Feedback & Auto-Mistake Opt-Out Toast -->
             <div class="fc-feedback" id="fcFeedback" hidden>
@@ -377,10 +394,10 @@
       <!-- View A: Duel Home -->
       <div id="duelHomeView" class="duel-home-grid">
         <div class="card duel-hero-card">
-          <div class="duel-badge">GEOGUESSR DUELS 風格即時對戰</div>
+          <div class="duel-badge">即時單字片語對戰</div>
           <h2>學測單字片語對決競技場</h2>
           <p class="muted">
-            雙方無任何提示正面交鋒！在 <strong>6000 HP 血量制</strong>中，先拼出正解將觸發對手 <strong>10 秒緊急倒數</strong>，依速度差距與後期回合倍率（最高 3x）重創對手血條；也可切換為<strong>固定局數積分制</strong>。
+            支援<strong>看中文拼英文</strong>與<strong>看英文四選一選中文</strong>兩種對決題型！在 <strong>6000Hp血量對決制</strong>中，先答出正解將觸發對手 <strong>10 秒緊急倒數</strong>，依速度差距與後期回合倍率（最高 3x）重創對手血條；也可切換為<strong>固定局數積分對決制</strong>。
           </p>
 
           <div class="duel-profile-box" id="duelProfileSummary"></div>
@@ -431,14 +448,23 @@
             <div class="form-field">
               <label>對決模式</label>
               <select id="duelModeSelect">
-                <option value="hp">GeoGuessr 6000 HP 血量對決制（後期倍率提升）</option>
+                <option value="hp">6000Hp血量對決制</option>
                 <option value="score">固定局數積分對決制（比總分）</option>
+              </select>
+            </div>
+
+            <div class="form-field">
+              <label>對決題型</label>
+              <select id="duelQuizTypeSelect">
+                <option value="spelling">看中文拼英文（拼字對決）</option>
+                <option value="mcq">看英文選中文（四選一對決）</option>
               </select>
             </div>
 
             <div class="form-field">
               <label>每題作答時間</label>
               <select id="duelTimeSelect">
+                <option value="10">10 秒（快問快答）</option>
                 <option value="15">15 秒（極速高壓）</option>
                 <option value="20">20 秒</option>
                 <option value="25" selected>25 秒（標準推薦）</option>
@@ -535,7 +561,7 @@
         </div>
 
         <div class="card duel-question-card" id="duelQuestionCard">
-          <div class="duel-no-hint-tag">對決模式：顯示首尾字母與字長底線（無範例句、無發音提示）</div>
+          <div class="duel-no-hint-tag" id="duelRuleTag">對決模式：顯示首尾字母與字長底線（無範例句、無發音提示）</div>
           <div class="duel-q-meta" id="duelQMeta">單字</div>
           <div class="fc-pos-badge" id="duelQPos">n.</div>
           <div class="duel-q-zh" id="duelQZh">準備開戰…</div>
@@ -556,6 +582,8 @@
             />
             <button type="submit" class="btn btn-duel-create" id="duelSubmitBtn">搶答送出</button>
           </form>
+
+          <div class="mcq-grid duel-mcq-grid" id="duelMcqGrid" hidden></div>
           <div class="duel-live-status" id="duelLiveStatus"></div>
 
           <div class="duel-round-summary" id="duelRoundSummary" hidden></div>

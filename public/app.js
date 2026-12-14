@@ -27,6 +27,10 @@ const state = {
   }, JSON.parse(localStorage.getItem('gsat_settings') || '{}')),
 
   // Flashcard Filter & Study Session
+  fcQuizMode: localStorage.getItem('gsat_fc_quiz_mode') || 'spelling', // spelling | mcq
+  fcMcqChoices: [],
+  fcMcqAnswer: '',
+  fcMcqPicked: '',
   fcTypes: new Set(['word', 'phrase']),
   fcTags: new Set(),
   studyingMistakes: false,
@@ -47,6 +51,8 @@ const state = {
   ws: null,
   wsConnected: false,
   duelRoom: null,
+  duelMcqPicked: '',
+  duelRenderedRound: -1,
   duelTags: new Set(),
   duelTimerHandle: null,
   duelClientDeadline: 0,
@@ -423,13 +429,84 @@ function updateSessionCounters() {
   document.getElementById('fcWrongCount').textContent = state.sessionWrong;
 }
 
+function buildFlashcardMcqChoices(targetCard) {
+  const targetZh = (targetCard.zh || '').trim();
+  const targetType = targetCard.type;
+  const targetPos = (targetCard.pos || '').split('/')[0].trim();
+  const targetLv = targetCard.level || 3;
+
+  const tier1 = [];
+  const tier2 = [];
+  const tier3 = [];
+  for (let i = 0; i < state.items.length; i++) {
+    const it = state.items[i];
+    const z = (it.zh || '').trim();
+    if (!z || z === targetZh || it.id === targetCard.id) continue;
+    if (it.type === targetType) {
+      const itPos = (it.pos || '').split('/')[0].trim();
+      if (itPos === targetPos && Math.abs((it.level || 3) - targetLv) <= 1) tier1.push(z);
+      else if (itPos === targetPos) tier2.push(z);
+      else tier3.push(z);
+    }
+  }
+
+  const chosen = [];
+  const seen = new Set([targetZh]);
+  for (const bucket of [tier1, tier2, tier3]) {
+    if (chosen.length >= 3) break;
+    const shuffled = shuffleArray(bucket);
+    for (const z of shuffled) {
+      if (!seen.has(z)) {
+        seen.add(z);
+        chosen.push(z);
+        if (chosen.length >= 3) break;
+      }
+    }
+  }
+  if (chosen.length < 3) {
+    for (const it of shuffleArray(state.items)) {
+      const z = (it.zh || '').trim();
+      if (z && !seen.has(z)) {
+        seen.add(z);
+        chosen.push(z);
+        if (chosen.length >= 3) break;
+      }
+    }
+  }
+
+  const allFour = shuffleArray([
+    { isAns: true, zh: targetZh },
+    ...chosen.slice(0, 3).map((z) => ({ isAns: false, zh: z })),
+  ]);
+  const letters = ['A', 'B', 'C', 'D'];
+  let ansKey = 'A';
+  const choices = allFour.map((entry, idx) => {
+    const key = letters[idx];
+    if (entry.isAns) ansKey = key;
+    return { key, zh: entry.zh };
+  });
+  return { choices, ansKey };
+}
+
 function renderCurrentFlashcard() {
   const box = document.getElementById('flashcardBox');
   const card = state.deck[state.deckIndex];
+  const isMcq = state.fcQuizMode === 'mcq';
 
   state.cardGraded = false;
   state.letterHintCount = 0;
   state.justAutoAddedId = null;
+  state.fcMcqPicked = '';
+
+  document.querySelectorAll('#fcQuizModeSwitch .quiz-mode-btn').forEach((b) => {
+    b.classList.toggle('active', b.dataset.fcquiz === state.fcQuizMode);
+  });
+
+  document.getElementById('quickOutlineWrap').hidden = isMcq;
+  document.getElementById('hintLetterBtn').hidden = isMcq;
+  document.getElementById('hintSentenceBtn').textContent = isMcq ? '顯示英文範例句' : '顯示範例句（挖空）';
+  document.getElementById('fcForm').hidden = isMcq;
+  document.getElementById('fcMcqArea').hidden = !isMcq;
 
   document.getElementById('fcClozeBox').hidden = true;
   document.getElementById('fcFeedback').hidden = true;
@@ -441,21 +518,52 @@ function renderCurrentFlashcard() {
   input.disabled = false;
   document.getElementById('fcSubmitBtn').textContent = '批改答案';
 
+  const promptEl = document.getElementById('fcZh');
+  const promptPhonEl = document.getElementById('fcPromptPhonetic');
+
   if (!card) {
     document.getElementById('fcProgressText').textContent = '0 / 0 張';
     document.getElementById('fcPos').textContent = '-';
-    document.getElementById('fcZh').textContent = state.studyingMistakes
+    promptEl.classList.remove('fc-en-word-title');
+    promptEl.textContent = state.studyingMistakes
       ? '錯題本目前沒有單字，點上方「返回一般題庫」繼續背單字吧！'
       : '目前篩選條件下沒有符合的單字或片語，請在左側調整 Hashtag 範圍！';
+    promptPhonEl.hidden = true;
     document.getElementById('fcCardTags').innerHTML = '';
     document.getElementById('fcPatternBox').hidden = true;
+    document.getElementById('fcMcqGrid').innerHTML = '';
     return;
   }
 
   box.hidden = false;
   document.getElementById('fcProgressText').textContent = `第 ${state.deckIndex + 1} / ${state.deck.length} 張`;
   document.getElementById('fcPos').textContent = card.pos;
-  document.getElementById('fcZh').textContent = card.zh;
+
+  if (isMcq) {
+    promptEl.classList.add('fc-en-word-title');
+    promptEl.textContent = card.text;
+    if (card.phonetic) {
+      promptPhonEl.hidden = false;
+      promptPhonEl.textContent = card.phonetic;
+    } else {
+      promptPhonEl.hidden = true;
+    }
+    const built = buildFlashcardMcqChoices(card);
+    state.fcMcqChoices = built.choices;
+    state.fcMcqAnswer = built.ansKey;
+    document.getElementById('fcMcqGiveUpBtn').hidden = false;
+    document.getElementById('fcMcqNextBtn').hidden = true;
+    document.getElementById('fcMcqGrid').innerHTML = built.choices.map((c) => `
+      <button type="button" class="mcq-option-btn fc-mcq-opt" data-mcqkey="${c.key}">
+        <span class="mcq-opt-key">${c.key}</span>
+        <span>${escapeHtml(c.zh)}</span>
+      </button>
+    `).join('');
+  } else {
+    promptEl.classList.remove('fc-en-word-title');
+    promptEl.textContent = card.zh;
+    promptPhonEl.hidden = true;
+  }
 
   const tagsHtml = [
     `<span class="tag-badge tag-lv-${card.level}">#Level${card.level}</span>`,
@@ -471,14 +579,16 @@ function renderCurrentFlashcard() {
 
   refreshCurrentBookmarkUI();
   updateFlashcardPatternUI();
-  input.focus();
+  if (!isMcq) {
+    input.focus();
+  }
 }
 
 function updateFlashcardPatternUI() {
   const card = state.deck[state.deckIndex];
   const patBox = document.getElementById('fcPatternBox');
   const patText = document.getElementById('fcPatternText');
-  if (!card) {
+  if (!card || state.fcQuizMode === 'mcq') {
     patBox.hidden = true;
     return;
   }
@@ -491,7 +601,7 @@ function updateFlashcardPatternUI() {
   }
 }
 
-function gradeCurrentFlashcard(gaveUp = false) {
+function gradeCurrentFlashcard(gaveUp = false, mcqChoiceKey = '') {
   const card = state.deck[state.deckIndex];
   if (!card) return;
 
@@ -500,8 +610,28 @@ function gradeCurrentFlashcard(gaveUp = false) {
     return;
   }
 
-  const userVal = document.getElementById('fcInput').value;
-  const isCorrect = !gaveUp && normalizeSpelling(userVal) === normalizeSpelling(card.text);
+  const isMcq = state.fcQuizMode === 'mcq';
+  let isCorrect = false;
+  let userVal = '';
+
+  if (isMcq) {
+    state.fcMcqPicked = mcqChoiceKey;
+    isCorrect = !gaveUp && mcqChoiceKey === state.fcMcqAnswer;
+    document.querySelectorAll('#fcMcqGrid .fc-mcq-opt').forEach((btn) => {
+      btn.disabled = true;
+      if (btn.dataset.mcqkey === state.fcMcqAnswer) {
+        btn.classList.add('is-correct');
+      } else if (mcqChoiceKey && btn.dataset.mcqkey === mcqChoiceKey) {
+        btn.classList.add('is-wrong');
+      }
+    });
+    document.getElementById('fcMcqGiveUpBtn').hidden = true;
+    document.getElementById('fcMcqNextBtn').hidden = false;
+  } else {
+    userVal = document.getElementById('fcInput').value;
+    isCorrect = !gaveUp && normalizeSpelling(userVal) === normalizeSpelling(card.text);
+  }
+
   state.cardGraded = true;
 
   const fb = document.getElementById('fcFeedback');
@@ -511,7 +641,7 @@ function gradeCurrentFlashcard(gaveUp = false) {
   fb.classList.toggle('is-wrong', !isCorrect);
 
   document.getElementById('fcSubmitBtn').textContent = '下一張';
-  document.getElementById('fcAnswerWord').textContent = card.text;
+  document.getElementById('fcAnswerWord').textContent = isMcq ? `${card.text} — ${card.zh}` : card.text;
   document.getElementById('fcAnswerPhonetic').textContent = card.phonetic || '';
   document.getElementById('fcFullExample').innerHTML =
     `<strong>例句：</strong>${escapeHtml(card.example_en)} <span class="muted">（${escapeHtml(card.example_source)}）</span>`;
@@ -526,15 +656,21 @@ function gradeCurrentFlashcard(gaveUp = false) {
 
   if (isCorrect) {
     state.sessionCorrect++;
-    fbMain.innerHTML = '拼字完全正確！（再按一次 Enter 進入下一張）';
+    fbMain.innerHTML = isMcq
+      ? `回答正確！正解為 (${escapeHtml(state.fcMcqAnswer)})（按 Enter 進入下一張）`
+      : '拼字完全正確！（再按一次 Enter 進入下一張）';
     if (state.studyingMistakes || state.mistakes.has(card.id)) {
       masteredBox.hidden = false;
     }
   } else {
     state.sessionWrong++;
-    fbMain.innerHTML = gaveUp
-      ? '已顯示正確答案（再按一次 Enter 進入下一張）'
-      : `拼字錯誤，你的輸入：<code>${escapeHtml(userVal || '（空白）')}</code>`;
+    if (gaveUp) {
+      fbMain.innerHTML = '已顯示正確答案（按 Enter 進入下一張）';
+    } else if (isMcq) {
+      fbMain.innerHTML = `選擇錯誤，你選了 (${escapeHtml(mcqChoiceKey)})，正確答案為 (${escapeHtml(state.fcMcqAnswer)})`;
+    } else {
+      fbMain.innerHTML = `拼字錯誤，你的輸入：<code>${escapeHtml(userVal || '（空白）')}</code>`;
+    }
 
     const alreadyIn = state.mistakes.has(card.id);
     addMistake(card.id, true);
@@ -1098,10 +1234,23 @@ function handleDuelWsMessage(msg) {
 
   if (msg.type === 'guess_feedback') {
     const st = document.getElementById('duelLiveStatus');
+    const isMcq = state.duelRoom && state.duelRoom.config && state.duelRoom.config.question_type === 'mcq';
     if (msg.correct) {
       st.innerHTML = `<span style="color:#34d399;">答對了！（耗時 ${msg.elapsed} 秒，本局獲得 +${msg.round_score} 分）等待回合結算…</span>`;
       document.getElementById('duelGuessInput').disabled = true;
       document.getElementById('duelSubmitBtn').disabled = true;
+      if (isMcq) {
+        document.querySelectorAll('#duelMcqGrid .duel-mcq-opt').forEach((btn) => {
+          btn.disabled = true;
+          if (btn.dataset.mcqkey === msg.guess) btn.classList.add('is-correct');
+        });
+      }
+    } else if (isMcq || msg.locked) {
+      st.innerHTML = `<span style="color:#f87171;">選項 (${escapeHtml(msg.guess)}) 不正確（四選一每局僅限作答 1 次，等待回合結算…）</span>`;
+      document.querySelectorAll('#duelMcqGrid .duel-mcq-opt').forEach((btn) => {
+        btn.disabled = true;
+        if (btn.dataset.mcqkey === msg.guess) btn.classList.add('is-wrong');
+      });
     } else {
       st.innerHTML = `<span style="color:#f87171;">「${escapeHtml(msg.guess)}」拼字不正確，再試一次！</span>`;
       const inp = document.getElementById('duelGuessInput');
@@ -1127,24 +1276,32 @@ function handleDuelWsMessage(msg) {
     }
     renderDuelViews();
   } else if (msg.type === 'match_countdown') {
+    state.duelMcqPicked = '';
+    state.duelRenderedRound = -1;
     renderDuelViews();
     document.getElementById('duelFinishCard').hidden = true;
     document.getElementById('duelRoundSummary').hidden = true;
     document.getElementById('duelPatternBox').hidden = true;
+    document.getElementById('duelMcqGrid').hidden = true;
     document.getElementById('duelQZh').textContent = `對決將於 ${msg.seconds} 秒後開始`;
     document.getElementById('duelGuessInput').disabled = true;
     document.getElementById('duelSubmitBtn').disabled = true;
   } else if (msg.type === 'round_start') {
+    state.duelMcqPicked = '';
+    state.duelRenderedRound = -1;
     renderDuelViews();
     startClientDuelTimer(state.duelRoom.remaining_sec);
     document.getElementById('duelRoundSummary').hidden = true;
     document.getElementById('duelFinishCard').hidden = true;
     document.getElementById('duelLiveStatus').textContent = '';
+    const isMcq = state.duelRoom && state.duelRoom.config && state.duelRoom.config.question_type === 'mcq';
     const inp = document.getElementById('duelGuessInput');
     inp.value = '';
-    inp.disabled = false;
-    document.getElementById('duelSubmitBtn').disabled = false;
-    inp.focus();
+    inp.disabled = isMcq;
+    document.getElementById('duelSubmitBtn').disabled = isMcq;
+    if (!isMcq) inp.focus();
+  } else if (msg.type === 'player_attempt') {
+    renderDuelArenaHUD();
   } else if (msg.type === 'player_solved') {
     startClientDuelTimer(state.duelRoom.remaining_sec);
     renderDuelArenaHUD();
@@ -1180,7 +1337,7 @@ function renderOpenRoomsList(rooms) {
         ${renderAvatarCircleHtml(r.host_avatar_image, r.host_avatar_bg, r.host_nickname, 36, 0.95)}
         <div>
           <strong>${escapeHtml(r.host_nickname)} 的房間 <span class="tag-badge">Rating ${r.host_rating || 1000}</span></strong>
-          <div class="muted">房號：<code>${escapeHtml(r.code)}</code> ｜ ${r.mode === 'hp' ? '6000 HP 血量制' : '積分制'} ｜ 每題 ${r.time_limit} 秒${r.is_practicing ? ' ｜ 房主 AI 暖身中（可直接加入開戰）' : ''}</div>
+          <div class="muted">房號：<code>${escapeHtml(r.code)}</code> ｜ ${r.mode === 'hp' ? '6000Hp血量對決制' : '積分制'} ｜ ${r.question_type === 'mcq' ? '四選一對決' : '拼字對決'} ｜ 每題 ${r.time_limit} 秒${r.is_practicing ? ' ｜ 房主 AI 暖身中（可直接加入開戰）' : ''}</div>
         </div>
       </div>
       <button type="button" class="btn btn-primary btn-sm join-open-room-btn" data-code="${escapeHtml(r.code)}">加入對決</button>
@@ -1247,6 +1404,7 @@ function renderDuelLobby() {
     slotHtml(p1) + `<div class="vs-badge">VS</div>` + slotHtml(p2);
 
   document.getElementById('duelModeSelect').value = r.config.mode;
+  document.getElementById('duelQuizTypeSelect').value = r.config.question_type || 'spelling';
   document.getElementById('duelTimeSelect').value = String(r.config.time_limit);
   document.getElementById('duelRoundsSelect').value = String(r.config.max_rounds);
   document.getElementById('duelIncWords').checked = r.config.include_words;
@@ -1260,7 +1418,7 @@ function renderDuelLobby() {
   });
   document.querySelectorAll('.duel-preset').forEach((b) => { b.disabled = !isHost; });
 
-  ['duelModeSelect','duelTimeSelect','duelRoundsSelect','duelIncWords','duelIncPhrases'].forEach((id) => {
+  ['duelModeSelect','duelQuizTypeSelect','duelTimeSelect','duelRoundsSelect','duelIncWords','duelIncPhrases'].forEach((id) => {
     document.getElementById(id).disabled = !isHost;
   });
 
@@ -1279,6 +1437,7 @@ function pushHostDuelConfig() {
     action: 'update_config',
     config: {
       mode: document.getElementById('duelModeSelect').value,
+      question_type: document.getElementById('duelQuizTypeSelect').value,
       time_limit: parseInt(document.getElementById('duelTimeSelect').value, 10),
       max_rounds: parseInt(document.getElementById('duelRoundsSelect').value, 10),
       include_words: document.getElementById('duelIncWords').checked,
@@ -1322,7 +1481,9 @@ function renderDuelArenaHUD() {
     const startHp = r.config.start_hp || 6000;
     const pct = Math.max(0, Math.min(100, (p.hp / startHp) * 100));
     const barCls = pct <= 28 ? 'hp-low' : (pct <= 58 ? 'hp-mid' : '');
-    const solvedTag = p.round_solved ? `<span style="color:#34d399;font-size:0.8rem;">[已答對 ${p.round_time}s]</span>` : '';
+    const solvedTag = p.round_solved
+      ? `<span style="color:#34d399;font-size:0.8rem;">[已答對 ${p.round_time}s]</span>`
+      : (p.round_locked ? `<span style="color:#f87171;font-size:0.8rem;">[已作答]</span>` : '');
     return `
       <div class="hud-user-row">
         ${renderAvatarCircleHtml(p.avatar_image, p.avatar_bg, p.nickname, 42, 1.1)}
@@ -1343,21 +1504,65 @@ function renderDuelPrompt() {
   const r = state.duelRoom;
   const patBox = document.getElementById('duelPatternBox');
   const patText = document.getElementById('duelPatternText');
+  const guessForm = document.getElementById('duelGuessForm');
+  const mcqGrid = document.getElementById('duelMcqGrid');
+  const ruleTag = document.getElementById('duelRuleTag');
+  const qZhEl = document.getElementById('duelQZh');
+
   if (!r || !r.prompt) {
     if (patBox) patBox.hidden = true;
+    if (mcqGrid) mcqGrid.hidden = true;
     return;
   }
   const pr = r.prompt;
-  document.getElementById('duelQMeta').textContent =
-    pr.type === 'phrase' ? `英文片語（共 ${pr.word_count} 個字，以空白分隔）` : '英文單字';
+  const isMcq = pr.question_type === 'mcq';
+
+  if (ruleTag) {
+    ruleTag.textContent = isMcq
+      ? '對決模式（四選一）：看英文選出正確中文意思（每局僅限作答 1 次，可按鍵盤 1–4 / A–D）'
+      : '對決模式（拼字）：顯示首尾字母與字長底線（無範例句、無發音提示）';
+  }
+
+  document.getElementById('duelQMeta').textContent = isMcq
+    ? (pr.type === 'phrase' ? '英文片語（四選一選中文）' : '英文單字（四選一選中文）')
+    : (pr.type === 'phrase' ? `英文片語（共 ${pr.word_count} 個字，以空白分隔）` : '英文單字');
   document.getElementById('duelQPos').textContent = pr.pos;
-  document.getElementById('duelQZh').textContent = pr.zh;
-  if (patBox && patText) {
-    if (pr.outline && r.status !== 'countdown') {
-      patBox.hidden = false;
-      patText.textContent = pr.outline;
-    } else {
-      patBox.hidden = true;
+
+  if (isMcq) {
+    qZhEl.classList.add('fc-en-word-title');
+    qZhEl.textContent = pr.phonetic ? `${pr.word}  ${pr.phonetic}` : pr.word;
+    if (patBox) patBox.hidden = true;
+    if (guessForm) guessForm.hidden = true;
+    if (mcqGrid) {
+      if (r.status === 'countdown') {
+        mcqGrid.hidden = true;
+      } else {
+        mcqGrid.hidden = false;
+        if (state.duelRenderedRound !== r.round_no) {
+          state.duelRenderedRound = r.round_no;
+          const me = state.user ? r.players.find((x) => x.id === state.user.id) : null;
+          const locked = !!(me && (me.round_locked || me.round_solved));
+          mcqGrid.innerHTML = (pr.choices || []).map((c) => `
+            <button type="button" class="mcq-option-btn duel-mcq-opt" data-mcqkey="${escapeHtml(c.key)}" ${locked ? 'disabled' : ''}>
+              <span class="mcq-opt-key">${escapeHtml(c.key)}</span>
+              <span>${escapeHtml(c.zh)}</span>
+            </button>
+          `).join('');
+        }
+      }
+    }
+  } else {
+    qZhEl.classList.remove('fc-en-word-title');
+    qZhEl.textContent = pr.zh;
+    if (guessForm) guessForm.hidden = false;
+    if (mcqGrid) mcqGrid.hidden = true;
+    if (patBox && patText) {
+      if (pr.outline && r.status !== 'countdown') {
+        patBox.hidden = false;
+        patText.textContent = pr.outline;
+      } else {
+        patBox.hidden = true;
+      }
     }
   }
 }
@@ -1370,17 +1575,30 @@ function renderDuelRoundSummary(summary) {
   document.getElementById('duelGuessInput').disabled = true;
   document.getElementById('duelSubmitBtn').disabled = true;
 
+  if (r.prompt.question_type === 'mcq' && r.prompt.correct_choice) {
+    document.querySelectorAll('#duelMcqGrid .duel-mcq-opt').forEach((btn) => {
+      btn.disabled = true;
+      if (btn.dataset.mcqkey === r.prompt.correct_choice) {
+        btn.classList.add('is-correct');
+      }
+    });
+  }
+
   const lines = r.players.map((p) => {
     const dmg = summary && summary.damages ? (summary.damages[String(p.id)] || 0) : 0;
     const dmgHtml = dmg > 0 ? `<strong style="color:#f87171;"> -${dmg} HP</strong>` : '';
-    const st = p.round_solved ? `答對 (${p.round_time}s, +${p.round_score}分)` : '未答出 (+0分)';
+    const st = p.round_solved ? `答對 (${p.round_time}s, +${p.round_score}分)` : '未答對 (+0分)';
     return `<div style="display:inline-flex;align-items:center;gap:6px;">${renderAvatarCircleHtml(p.avatar_image, p.avatar_bg, p.nickname, 24, 0.72)} <strong>${escapeHtml(p.nickname)}</strong>：${st}${dmgHtml}</div>`;
   }).join('');
 
+  const ansHeadline = r.prompt.question_type === 'mcq'
+    ? `(${escapeHtml(r.prompt.correct_choice || '')}) ${escapeHtml(r.prompt.answer_zh || '')} — ${escapeHtml(r.prompt.answer)}`
+    : `${escapeHtml(r.prompt.answer)} <span class="muted">${escapeHtml(r.prompt.phonetic || '')}</span>`;
+
   box.innerHTML = `
     <div style="font-size:0.85rem;color:#a5b4fc;font-weight:700;">第 ${r.round_no} 局正解揭曉</div>
-    <div style="font-size:1.6rem;font-weight:900;font-family:'JetBrains Mono',monospace;margin:4px 0;">
-      ${escapeHtml(r.prompt.answer)} <span class="muted">${escapeHtml(r.prompt.phonetic || '')}</span>
+    <div style="font-size:1.5rem;font-weight:900;font-family:'JetBrains Mono','Noto Sans TC',sans-serif;margin:4px 0;">
+      ${ansHeadline}
     </div>
     <div class="muted" style="margin-bottom:10px;">${escapeHtml(r.prompt.example_en || '')}</div>
     <div style="display:flex;justify-content:center;gap:22px;flex-wrap:wrap;font-size:0.92rem;">${lines}</div>
@@ -1507,6 +1725,64 @@ async function bootstrap() {
   initFlashcardFilters();
   buildDeckAndStart(true);
 
+  document.querySelectorAll('#fcQuizModeSwitch .quiz-mode-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const nextMode = btn.dataset.fcquiz;
+      if (!nextMode || nextMode === state.fcQuizMode) return;
+      state.fcQuizMode = nextMode;
+      localStorage.setItem('gsat_fc_quiz_mode', nextMode);
+      renderCurrentFlashcard();
+    });
+  });
+
+  document.getElementById('fcMcqGrid').addEventListener('click', (e) => {
+    const optBtn = e.target.closest('.fc-mcq-opt');
+    if (!optBtn || optBtn.disabled) return;
+    gradeCurrentFlashcard(false, optBtn.dataset.mcqkey);
+  });
+  document.getElementById('fcMcqGiveUpBtn').addEventListener('click', () => gradeCurrentFlashcard(true));
+  document.getElementById('fcMcqNextBtn').addEventListener('click', goNextCard);
+
+  document.getElementById('duelMcqGrid').addEventListener('click', (e) => {
+    const optBtn = e.target.closest('.duel-mcq-opt');
+    if (!optBtn || optBtn.disabled) return;
+    const key = optBtn.dataset.mcqkey;
+    state.duelMcqPicked = key;
+    optBtn.classList.add('is-selected');
+    document.querySelectorAll('#duelMcqGrid .duel-mcq-opt').forEach((b) => { b.disabled = true; });
+    wsSend({ action: 'submit_guess', guess: key });
+  });
+
+  document.addEventListener('keydown', (e) => {
+    const tag = (e.target && e.target.tagName) ? e.target.tagName.toUpperCase() : '';
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+    if (!document.getElementById('questionModal').hidden || !document.getElementById('profileModal').hidden || !document.getElementById('settingsModal').hidden) return;
+
+    const keyMap = { '1': 'A', '2': 'B', '3': 'C', '4': 'D', 'a': 'A', 'b': 'B', 'c': 'C', 'd': 'D', 'A': 'A', 'B': 'B', 'C': 'C', 'D': 'D' };
+    const mapped = keyMap[e.key];
+
+    if (document.getElementById('panel-flashcard').classList.contains('active') && state.fcQuizMode === 'mcq') {
+      if (mapped && !state.cardGraded) {
+        e.preventDefault();
+        gradeCurrentFlashcard(false, mapped);
+      } else if ((e.key === 'Enter' || e.key === ' ') && state.cardGraded) {
+        e.preventDefault();
+        goNextCard();
+      }
+      return;
+    }
+
+    if (document.getElementById('panel-duel').classList.contains('active') && state.duelRoom && state.duelRoom.status === 'playing') {
+      if (state.duelRoom.config && state.duelRoom.config.question_type === 'mcq' && mapped) {
+        const targetBtn = document.querySelector(`#duelMcqGrid .duel-mcq-opt[data-mcqkey="${mapped}"]`);
+        if (targetBtn && !targetBtn.disabled) {
+          e.preventDefault();
+          targetBtn.click();
+        }
+      }
+    }
+  });
+
   document.getElementById('fcForm').addEventListener('submit', (e) => {
     e.preventDefault();
     gradeCurrentFlashcard(false);
@@ -1525,8 +1801,12 @@ async function bootstrap() {
     const box = document.getElementById('fcClozeBox');
     box.hidden = false;
     document.getElementById('fcClozeSource').textContent = c.example_source;
-    document.getElementById('fcClozeText').innerHTML = escapeHtml(c.cloze_en)
-      .replace(/_{3,}/g, '<mark class="hl-blank">______</mark>');
+    if (state.fcQuizMode === 'mcq') {
+      document.getElementById('fcClozeText').innerHTML = highlightExamPassage(c.example_en, '', c.text, false);
+    } else {
+      document.getElementById('fcClozeText').innerHTML = escapeHtml(c.cloze_en)
+        .replace(/_{3,}/g, '<mark class="hl-blank">______</mark>');
+    }
   });
 
   document.getElementById('hintAudioBtn').addEventListener('click', () => {
@@ -1746,7 +2026,7 @@ async function bootstrap() {
     showToast('已複製對決邀請連結');
   });
 
-  ['duelModeSelect','duelTimeSelect','duelRoundsSelect','duelIncWords','duelIncPhrases','botDiffSelect'].forEach((id) => {
+  ['duelModeSelect','duelQuizTypeSelect','duelTimeSelect','duelRoundsSelect','duelIncWords','duelIncPhrases','botDiffSelect'].forEach((id) => {
     document.getElementById(id).addEventListener('change', pushHostDuelConfig);
   });
 

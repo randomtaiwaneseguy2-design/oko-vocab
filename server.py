@@ -97,6 +97,54 @@ def build_duel_word_outline(text: str) -> str:
         out_words.append(" ".join(ch if rev[i] else "_" for i, ch in enumerate(chars)))
     return "   ".join(out_words)
 
+def build_mcq_choices_for_item(target_item: dict, pool: list = None) -> tuple:
+    """Generates 4 distinct Chinese meaning choices [{'key':'A','zh':'...'}, ...] and returns (choices, correct_key)."""
+    target_zh = (target_item.get("zh") or "").strip()
+    target_type = target_item.get("type", "word")
+    target_pos = (target_item.get("pos") or "").split("/")[0].strip()
+    target_lv = int(target_item.get("level", 3) or 3)
+
+    source_list = pool if (pool and len(pool) >= 20) else ALL_VOCAB_LIST
+    tier1, tier2, tier3 = [], [], []
+    for it in source_list:
+        z = (it.get("zh") or "").strip()
+        if not z or z == target_zh or it["id"] == target_item["id"]:
+            continue
+        if it.get("type") == target_type:
+            it_pos = (it.get("pos") or "").split("/")[0].strip()
+            if it_pos == target_pos and abs(int(it.get("level", 3) or 3) - target_lv) <= 1:
+                tier1.append(z)
+            elif it_pos == target_pos:
+                tier2.append(z)
+            else:
+                tier3.append(z)
+
+    chosen_zhs = []
+    seen_zhs = {target_zh}
+    for bucket in (tier1, tier2, tier3, [x["zh"] for x in ALL_VOCAB_LIST]):
+        if len(chosen_zhs) >= 3:
+            break
+        candidates = [z for z in bucket if z and z not in seen_zhs]
+        random.shuffle(candidates)
+        for z in candidates:
+            if z not in seen_zhs:
+                seen_zhs.add(z)
+                chosen_zhs.append(z)
+                if len(chosen_zhs) >= 3:
+                    break
+
+    all_four = [(True, target_zh)] + [(False, z) for z in chosen_zhs[:3]]
+    random.shuffle(all_four)
+    letters = ("A", "B", "C", "D")
+    choices = []
+    correct_key = "A"
+    for idx, (is_ans, z_val) in enumerate(all_four):
+        k = letters[idx]
+        choices.append({"key": k, "zh": z_val})
+        if is_ans:
+            correct_key = k
+    return choices, correct_key
+
 def serialize_user(row) -> dict:
     keys = row.keys()
     return {
@@ -245,6 +293,8 @@ class DuelRoom:
         self.used_item_ids = set()
         self.round_no = 0
         self.current_item = None
+        self.current_mcq_choices = []
+        self.current_mcq_answer = ""
         self.round_start_ts = 0.0
         self.round_deadline_ts = 0.0
         self.panic_triggered = False
@@ -258,7 +308,10 @@ class DuelRoom:
         mode = cfg.get("mode", "hp")
         if mode not in ("hp", "score"):
             mode = "hp"
-        time_limit = max(10, min(90, int(cfg.get("time_limit", 25) or 25)))
+        q_type = cfg.get("question_type", "spelling")
+        if q_type not in ("spelling", "mcq"):
+            q_type = "spelling"
+        time_limit = max(8, min(90, int(cfg.get("time_limit", 25) or 25)))
         max_rounds = max(0, min(30, int(cfg.get("max_rounds", 10) or 10)))
         start_hp = max(3000, min(10000, int(cfg.get("start_hp", 6000) or 6000)))
         bot_diff = cfg.get("bot_difficulty", "rating")
@@ -266,6 +319,7 @@ class DuelRoom:
             bot_diff = "rating"
         return {
             "mode": mode,
+            "question_type": q_type,
             "time_limit": time_limit,
             "max_rounds": max_rounds,  # 0 in hp mode means unlimited until 0 HP
             "start_hp": start_hp,
@@ -288,6 +342,8 @@ class DuelRoom:
             "hp": self.config["start_hp"],
             "total_score": 0,
             "round_solved": False,
+            "round_locked": False,
+            "selected_choice": "",
             "round_score": 0,
             "round_time": None,
             "attempts": 0,
@@ -306,6 +362,8 @@ class DuelRoom:
         self.status = "lobby"
         self.round_no = 0
         self.current_item = None
+        self.current_mcq_choices = []
+        self.current_mcq_answer = ""
         self.panic_triggered = False
         for bid in [uid for uid, p in self.players.items() if p["is_bot"]]:
             self.players.pop(bid, None)
@@ -313,6 +371,8 @@ class DuelRoom:
             p["hp"] = self.config["start_hp"]
             p["total_score"] = 0
             p["round_solved"] = False
+            p["round_locked"] = False
+            p["selected_choice"] = ""
             p["round_score"] = 0
             p["round_time"] = None
             p["attempts"] = 0
@@ -345,17 +405,33 @@ class DuelRoom:
         rem = max(0.0, self.round_deadline_ts - now) if self.status == "playing" else 0.0
         prompt = None
         if self.current_item:
+            q_type = self.config.get("question_type", "spelling")
             words_split = self.current_item["text"].split()
-            prompt = {
-                "type": self.current_item["type"],
-                "pos": self.current_item["pos"],
-                "zh": self.current_item["zh"],
-                "level": self.current_item["level"],
-                "word_count": len(words_split),
-                "outline": build_duel_word_outline(self.current_item["text"]),
-            }
+            if q_type == "mcq":
+                prompt = {
+                    "question_type": "mcq",
+                    "type": self.current_item["type"],
+                    "pos": self.current_item["pos"],
+                    "word": self.current_item["text"],
+                    "phonetic": self.current_item["phonetic"],
+                    "level": self.current_item["level"],
+                    "word_count": len(words_split),
+                    "choices": self.current_mcq_choices,
+                }
+            else:
+                prompt = {
+                    "question_type": "spelling",
+                    "type": self.current_item["type"],
+                    "pos": self.current_item["pos"],
+                    "zh": self.current_item["zh"],
+                    "level": self.current_item["level"],
+                    "word_count": len(words_split),
+                    "outline": build_duel_word_outline(self.current_item["text"]),
+                }
             if reveal_answer or self.status in ("round_end", "finished"):
                 prompt["answer"] = self.current_item["text"]
+                prompt["answer_zh"] = self.current_item["zh"]
+                prompt["correct_choice"] = self.current_mcq_answer
                 prompt["phonetic"] = self.current_item["phonetic"]
                 prompt["example_en"] = self.current_item["example_en"]
                 prompt["example_source"] = self.current_item["example_source"]
@@ -402,6 +478,8 @@ class DuelRoom:
             p["hp"] = self.config["start_hp"]
             p["total_score"] = 0
             p["round_solved"] = False
+            p["round_locked"] = False
+            p["selected_choice"] = ""
             p["round_score"] = 0
             p["round_time"] = None
             p["attempts"] = 0
@@ -429,6 +507,10 @@ class DuelRoom:
                 self.round_no += 1
                 self.current_item = random.choice(pool)
                 self.used_item_ids.add(self.current_item["id"])
+                if self.config.get("question_type") == "mcq":
+                    self.current_mcq_choices, self.current_mcq_answer = build_mcq_choices_for_item(self.current_item, pool)
+                else:
+                    self.current_mcq_choices, self.current_mcq_answer = [], ""
                 self.panic_triggered = False
                 t_limit = float(self.config["time_limit"])
                 self.round_start_ts = time.time()
@@ -437,6 +519,8 @@ class DuelRoom:
 
                 for p in self.players.values():
                     p["round_solved"] = False
+                    p["round_locked"] = False
+                    p["selected_choice"] = ""
                     p["round_score"] = 0
                     p["round_time"] = None
                     p["attempts"] = 0
@@ -451,9 +535,9 @@ class DuelRoom:
                         self.bot_task.cancel()
                     self.bot_task = asyncio.create_task(self._simulate_bot(bots[0]["id"], t_limit))
 
-                # Wait until deadline OR all players solved OR forfeit
+                # Wait until deadline OR all players solved/locked OR forfeit
                 while time.time() < self.round_deadline_ts:
-                    if all(p["round_solved"] for p in self.players.values()):
+                    if all(p["round_solved"] or p.get("round_locked") for p in self.players.values()):
                         break
                     if any(p.get("forfeited") for p in self.players.values()):
                         break
@@ -517,17 +601,30 @@ class DuelRoom:
             else:
                 eff_rating = bot_rating
 
-            # Smooth continuous scaling of bot accuracy & typing reaction time from player's Rating (600..1700)
+            # Smooth continuous scaling of bot accuracy & reaction time from player's Rating (600..1700)
             norm = max(0.0, min(1.0, (eff_rating - 680.0) / 820.0))
             level_penalty = (lv - 1) * (0.075 - 0.035 * norm)
-            solve_prob = max(0.28, min(0.96, (0.56 + 0.40 * norm) - level_penalty))
-            min_d = max(1.8, 8.0 - 5.6 * norm)
-            max_d = min(max(min_d + 1.0, t_limit - 1.0), max(min_d + 1.5, 17.5 - 9.5 * norm))
-            delay = random.uniform(min_d, max_d)
-
-            await asyncio.sleep(delay)
-            if self.status == "playing" and random.random() <= solve_prob:
-                await self.submit_guess(bot_uid, self.current_item["text"])
+            is_mcq = self.config.get("question_type") == "mcq"
+            if is_mcq:
+                solve_prob = max(0.35, min(0.97, (0.62 + 0.35 * norm) - level_penalty))
+                min_d = max(1.1, 4.8 - 3.3 * norm)
+                max_d = min(max(min_d + 0.8, t_limit - 0.8), max(min_d + 1.2, 10.5 - 5.8 * norm))
+                delay = random.uniform(min_d, max_d)
+                await asyncio.sleep(delay)
+                if self.status == "playing":
+                    if random.random() <= solve_prob:
+                        await self.submit_guess(bot_uid, self.current_mcq_answer)
+                    else:
+                        wrong_keys = [k for k in ("A", "B", "C", "D") if k != self.current_mcq_answer]
+                        await self.submit_guess(bot_uid, random.choice(wrong_keys))
+            else:
+                solve_prob = max(0.28, min(0.96, (0.56 + 0.40 * norm) - level_penalty))
+                min_d = max(1.8, 8.0 - 5.6 * norm)
+                max_d = min(max(min_d + 1.0, t_limit - 1.0), max(min_d + 1.5, 17.5 - 9.5 * norm))
+                delay = random.uniform(min_d, max_d)
+                await asyncio.sleep(delay)
+                if self.status == "playing" and random.random() <= solve_prob:
+                    await self.submit_guess(bot_uid, self.current_item["text"])
         except asyncio.CancelledError:
             pass
 
@@ -535,14 +632,26 @@ class DuelRoom:
         if self.status != "playing" or uid not in self.players or not self.current_item:
             return
         p = self.players[uid]
-        if p["round_solved"]:
+        if p["round_solved"] or p.get("round_locked"):
             return
-        p["attempts"] += 1
-        norm_guess = normalize_answer(guess_raw)
-        norm_target = normalize_answer(self.current_item["text"])
+        is_mcq = self.config.get("question_type") == "mcq"
         ws = self.connections.get(uid)
 
-        if norm_guess == norm_target:
+        if is_mcq:
+            choice_key = (guess_raw or "").strip().upper()
+            if choice_key not in ("A", "B", "C", "D"):
+                return
+            p["attempts"] += 1
+            p["selected_choice"] = choice_key
+            p["round_locked"] = True
+            is_correct = (choice_key == self.current_mcq_answer)
+        else:
+            p["attempts"] += 1
+            is_correct = (normalize_answer(guess_raw) == normalize_answer(self.current_item["text"]))
+            if is_correct:
+                p["round_locked"] = True
+
+        if is_correct:
             now = time.time()
             elapsed = max(0.1, now - self.round_start_ts)
             t_limit = float(self.config["time_limit"])
@@ -552,9 +661,9 @@ class DuelRoom:
             p["round_score"] = int(round(1000 + 500 * speed_ratio))
             p["last_wrong"] = False
 
-            # GeoGuessr signature mechanic: First solver triggers 10-second panic clock if >10s remain!
+            # First solver triggers 10-second panic clock if >10s remain and opponent hasn't locked!
             panic_just_started = False
-            if self.round_deadline_ts - now > 10.0 and not all(pl["round_solved"] for pl in self.players.values()):
+            if self.round_deadline_ts - now > 10.0 and not all(pl["round_solved"] or pl.get("round_locked") for pl in self.players.values()):
                 self.round_deadline_ts = now + 10.0
                 self.panic_triggered = True
                 panic_just_started = True
@@ -563,6 +672,8 @@ class DuelRoom:
                 await ws.send_json({
                     "type": "guess_feedback",
                     "correct": True,
+                    "guess": p.get("selected_choice") or guess_raw,
+                    "locked": True,
                     "round_score": p["round_score"],
                     "elapsed": p["round_time"],
                 })
@@ -577,9 +688,10 @@ class DuelRoom:
                 await ws.send_json({
                     "type": "guess_feedback",
                     "correct": False,
-                    "guess": guess_raw,
+                    "guess": p.get("selected_choice") or guess_raw,
+                    "locked": bool(p.get("round_locked")),
                 })
-            await self.broadcast("player_attempt", {"uid": uid})
+            await self.broadcast("player_attempt", {"uid": uid, "locked": bool(p.get("round_locked"))})
 
     async def _finish_match(self):
         self.status = "finished"
@@ -678,6 +790,7 @@ async def handle_ws_session(ws: WebSocketConnection):
                         "host_rating": r.players[r.host_id].get("rating", 1000) if r.host_id in r.players else 1000,
                         "is_practicing": r.is_practice,
                         "mode": r.config["mode"],
+                        "question_type": r.config.get("question_type", "spelling"),
                         "time_limit": r.config["time_limit"],
                         "max_rounds": r.config["max_rounds"],
                         "player_count": 1,

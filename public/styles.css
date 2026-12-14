@@ -1593,3 +1593,147 @@ mark.hl-word {
   font-weight: 600;
   box-shadow: var(--shadow);
 }
+
+
+/* ==========================================================================
+   4-Choice English-to-Chinese Quiz Switcher & Option Grid (Flashcard & Duel)
+   ========================================================================== */
+.quiz-mode-switch {
+  display: inline-flex;
+  background: var(--bg-input);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 3px;
+  gap: 4px;
+}
+
+.quiz-mode-btn {
+  background: transparent;
+  color: var(--text-muted);
+  border: none;
+  padding: 6px 12px;
+  border-radius: 7px;
+  font-size: 0.83rem;
+  font-weight: 700;
+  cursor: pointer;
+  transition: all 0.16s ease;
+}
+
+.quiz-mode-btn:hover {
+  color: var(--text-main);
+}
+
+.quiz-mode-btn.active {
+  background: var(--primary);
+  color: #fff;
+  box-shadow: 0 2px 8px rgba(99, 102, 241, 0.35);
+}
+
+.fc-prompt-phonetic {
+  margin-top: 4px;
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 0.95rem;
+}
+
+.fc-en-word-title {
+  font-family: 'JetBrains Mono', 'Inter', sans-serif;
+  letter-spacing: 0.02em;
+}
+
+.mcq-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  margin-top: 14px;
+}
+
+@media (max-width: 640px) {
+  .mcq-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.mcq-option-btn {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  text-align: left;
+  background: var(--bg-input);
+  color: var(--text-main);
+  border: 1.5px solid var(--border);
+  border-radius: 12px;
+  padding: 14px 16px;
+  font-size: 1rem;
+  font-weight: 600;
+  line-height: 1.45;
+  cursor: pointer;
+  transition: transform 0.12s ease, border-color 0.15s ease, background 0.15s ease;
+}
+
+.mcq-option-btn:hover:not(:disabled) {
+  border-color: var(--primary);
+  background: rgba(99, 102, 241, 0.12);
+  transform: translateY(-1px);
+}
+
+.mcq-option-btn:disabled {
+  cursor: default;
+}
+
+.mcq-opt-key {
+  flex-shrink: 0;
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  background: rgba(99, 102, 241, 0.18);
+  color: #a5b4fc;
+  font-family: 'JetBrains Mono', monospace;
+  font-weight: 800;
+  font-size: 0.86rem;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.mcq-option-btn.is-selected {
+  border-color: var(--primary);
+  background: rgba(99, 102, 241, 0.18);
+}
+
+.mcq-option-btn.is-correct {
+  border-color: #10b981 !important;
+  background: rgba(16, 185, 129, 0.18) !important;
+  color: #ecfdf5;
+}
+
+.mcq-option-btn.is-correct .mcq-opt-key {
+  background: #10b981;
+  color: #06281e;
+}
+
+.mcq-option-btn.is-wrong {
+  border-color: #ef4444 !important;
+  background: rgba(239, 68, 68, 0.18) !important;
+  color: #fee2e2;
+}
+
+.mcq-option-btn.is-wrong .mcq-opt-key {
+  background: #ef4444;
+  color: #fff;
+}
+
+.fc-mcq-footer {
+  margin-top: 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  font-size: 0.84rem;
+}
+
+.duel-mcq-grid {
+  max-width: 720px;
+  margin: 16px auto 6px;
+}

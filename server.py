@@ -301,17 +301,23 @@ class DuelRoom:
         self.is_practice = False
         self.loop_task = None
         self.bot_task = None
+        # Real-time continuous battle mode state
+        self.rt_deck = []
+        self.rt_mcq_cache = {}
+        self.rt_pending_attacks = []
+        self.rt_attack_seq = 0
+        self.rt_match_deadline_ts = 0.0
         self.created_at = time.time()
         self.add_player(host_user, host_ws)
 
     def _sanitize_config(self, cfg: dict) -> dict:
         mode = cfg.get("mode", "hp")
-        if mode not in ("hp", "score"):
+        if mode not in ("hp", "realtime", "score"):
             mode = "hp"
         q_type = cfg.get("question_type", "spelling")
         if q_type not in ("spelling", "mcq"):
             q_type = "spelling"
-        time_limit = max(8, min(90, int(cfg.get("time_limit", 25) or 25)))
+        time_limit = max(3, min(90, int(cfg.get("time_limit", 25) or 25)))
         max_rounds = max(0, min(30, int(cfg.get("max_rounds", 10) or 10)))
         start_hp = max(3000, min(10000, int(cfg.get("start_hp", 6000) or 6000)))
         bot_diff = cfg.get("bot_difficulty", "rating")
@@ -341,6 +347,10 @@ class DuelRoom:
             "is_bot": uid < 0,
             "hp": self.config["start_hp"],
             "total_score": 0,
+            "combo": 0,
+            "max_combo": 0,
+            "solved_count": 0,
+            "blocked_total": 0,
             "round_solved": False,
             "round_locked": False,
             "selected_choice": "",
@@ -364,12 +374,17 @@ class DuelRoom:
         self.current_item = None
         self.current_mcq_choices = []
         self.current_mcq_answer = ""
+        self.rt_pending_attacks = []
         self.panic_triggered = False
         for bid in [uid for uid, p in self.players.items() if p["is_bot"]]:
             self.players.pop(bid, None)
         for p in self.players.values():
             p["hp"] = self.config["start_hp"]
             p["total_score"] = 0
+            p["combo"] = 0
+            p["max_combo"] = 0
+            p["solved_count"] = 0
+            p["blocked_total"] = 0
             p["round_solved"] = False
             p["round_locked"] = False
             p["selected_choice"] = ""
@@ -402,9 +417,13 @@ class DuelRoom:
     def public_state(self, reveal_answer: bool = False) -> dict:
         pool_size = len(filter_pool_by_config(self.config))
         now = time.time()
-        rem = max(0.0, self.round_deadline_ts - now) if self.status == "playing" else 0.0
+        is_rt = self.config.get("mode") == "realtime"
+        if is_rt:
+            rem = max(0.0, self.rt_match_deadline_ts - now) if self.status == "playing" else 0.0
+        else:
+            rem = max(0.0, self.round_deadline_ts - now) if self.status == "playing" else 0.0
         prompt = None
-        if self.current_item:
+        if self.current_item and not is_rt:
             q_type = self.config.get("question_type", "spelling")
             words_split = self.current_item["text"].split()
             if q_type == "mcq":
@@ -435,6 +454,13 @@ class DuelRoom:
                 prompt["phonetic"] = self.current_item["phonetic"]
                 prompt["example_en"] = self.current_item["example_en"]
                 prompt["example_source"] = self.current_item["example_source"]
+
+        players_pub = []
+        for p in self.players.values():
+            p_copy = {k: v for k, v in p.items() if not k.startswith("_rt_")}
+            p_copy["incoming_dmg"] = sum(a["dmg"] for a in self.rt_pending_attacks if a["to_uid"] == p["id"])
+            players_pub.append(p_copy)
+
         return {
             "code": self.code,
             "host_id": self.host_id,
@@ -446,7 +472,7 @@ class DuelRoom:
             "multiplier": self.multiplier_for_round(max(1, self.round_no)),
             "panic_triggered": self.panic_triggered,
             "remaining_sec": round(rem, 1),
-            "players": list(self.players.values()),
+            "players": players_pub,
             "prompt": prompt,
         }
 
@@ -474,9 +500,15 @@ class DuelRoom:
 
         self.used_item_ids.clear()
         self.round_no = 0
+        self.rt_pending_attacks = []
+        self.rt_attack_seq = 0
         for p in self.players.values():
             p["hp"] = self.config["start_hp"]
             p["total_score"] = 0
+            p["combo"] = 0
+            p["max_combo"] = 0
+            p["solved_count"] = 0
+            p["blocked_total"] = 0
             p["round_solved"] = False
             p["round_locked"] = False
             p["selected_choice"] = ""
@@ -487,7 +519,12 @@ class DuelRoom:
 
         if self.loop_task and not self.loop_task.done():
             self.loop_task.cancel()
-        self.loop_task = asyncio.create_task(self._match_loop())
+        if self.bot_task and not self.bot_task.done():
+            self.bot_task.cancel()
+        if self.config.get("mode") == "realtime":
+            self.loop_task = asyncio.create_task(self._realtime_match_loop())
+        else:
+            self.loop_task = asyncio.create_task(self._match_loop())
 
     async def _match_loop(self):
         try:
@@ -586,49 +623,397 @@ class DuelRoom:
         except asyncio.CancelledError:
             pass
 
+    def _compute_bot_params(self, bot_uid: int, item_level: int, t_limit: float):
+        diff = "rating" if self.is_practice else self.config.get("bot_difficulty", "rating")
+        bot_player = self.players.get(bot_uid) or {}
+        bot_rating = int(bot_player.get("rating", 1000) or 1000)
+        if diff == "easy":
+            eff_rating = 820
+        elif diff == "normal":
+            eff_rating = 1050
+        elif diff == "hard":
+            eff_rating = 1380
+        else:
+            eff_rating = bot_rating
+
+        norm = max(0.0, min(1.0, (eff_rating - 680.0) / 820.0))
+        level_penalty = (item_level - 1) * (0.075 - 0.035 * norm)
+        is_mcq = self.config.get("question_type") == "mcq"
+        speed_pressure = 1.0 if t_limit >= 10.0 else (0.82 if t_limit <= 3.5 else 0.90)
+
+        if is_mcq:
+            solve_prob = max(0.30, min(0.97, ((0.62 + 0.35 * norm) - level_penalty) * speed_pressure))
+            raw_min = max(0.85, 4.4 - 3.1 * norm)
+            raw_max = max(raw_min + 0.8, 9.8 - 5.5 * norm)
+        else:
+            solve_prob = max(0.24, min(0.96, ((0.56 + 0.40 * norm) - level_penalty) * speed_pressure))
+            raw_min = max(1.2, 7.4 - 5.2 * norm)
+            raw_max = max(raw_min + 1.2, 16.5 - 9.0 * norm)
+
+        # Compress reaction window cleanly for 3s and 5s speed modes so min_d <= max_d < t_limit always holds
+        min_d = min(raw_min, max(0.55, t_limit * 0.30))
+        max_d = min(raw_max, max(min_d + 0.35, t_limit * 0.86))
+        return is_mcq, solve_prob, min_d, max_d
+
     async def _simulate_bot(self, bot_uid: int, t_limit: float):
         try:
-            diff = "rating" if self.is_practice else self.config.get("bot_difficulty", "rating")
             lv = self.current_item["level"]
-            bot_player = self.players.get(bot_uid) or {}
-            bot_rating = int(bot_player.get("rating", 1000) or 1000)
-            if diff == "easy":
-                eff_rating = 820
-            elif diff == "normal":
-                eff_rating = 1050
-            elif diff == "hard":
-                eff_rating = 1380
-            else:
-                eff_rating = bot_rating
-
-            # Smooth continuous scaling of bot accuracy & reaction time from player's Rating (600..1700)
-            norm = max(0.0, min(1.0, (eff_rating - 680.0) / 820.0))
-            level_penalty = (lv - 1) * (0.075 - 0.035 * norm)
-            is_mcq = self.config.get("question_type") == "mcq"
+            is_mcq, solve_prob, min_d, max_d = self._compute_bot_params(bot_uid, lv, t_limit)
+            delay = random.uniform(min_d, max_d)
+            await asyncio.sleep(delay)
+            if self.status != "playing":
+                return
             if is_mcq:
-                solve_prob = max(0.35, min(0.97, (0.62 + 0.35 * norm) - level_penalty))
-                min_d = max(1.1, 4.8 - 3.3 * norm)
-                max_d = min(max(min_d + 0.8, t_limit - 0.8), max(min_d + 1.2, 10.5 - 5.8 * norm))
-                delay = random.uniform(min_d, max_d)
-                await asyncio.sleep(delay)
-                if self.status == "playing":
-                    if random.random() <= solve_prob:
-                        await self.submit_guess(bot_uid, self.current_mcq_answer)
-                    else:
-                        wrong_keys = [k for k in ("A", "B", "C", "D") if k != self.current_mcq_answer]
-                        await self.submit_guess(bot_uid, random.choice(wrong_keys))
+                if random.random() <= solve_prob:
+                    await self.submit_guess(bot_uid, self.current_mcq_answer)
+                else:
+                    wrong_keys = [k for k in ("A", "B", "C", "D") if k != self.current_mcq_answer]
+                    await self.submit_guess(bot_uid, random.choice(wrong_keys))
             else:
-                solve_prob = max(0.28, min(0.96, (0.56 + 0.40 * norm) - level_penalty))
-                min_d = max(1.8, 8.0 - 5.6 * norm)
-                max_d = min(max(min_d + 1.0, t_limit - 1.0), max(min_d + 1.5, 17.5 - 9.5 * norm))
-                delay = random.uniform(min_d, max_d)
-                await asyncio.sleep(delay)
-                if self.status == "playing" and random.random() <= solve_prob:
+                if random.random() <= solve_prob:
                     await self.submit_guess(bot_uid, self.current_item["text"])
         except asyncio.CancelledError:
             pass
 
+    # ========================================================================
+    # Real-Time Continuous Battle Engine (Attack, Simultaneous Block, Combos)
+    # ========================================================================
+    def _rt_combo_multiplier(self, combo: int) -> float:
+        # Balanced diminishing returns capped at 1.45x so streaks reward skill without preventing comebacks
+        table = {1: 1.00, 2: 1.10, 3: 1.20, 4: 1.28, 5: 1.35, 6: 1.40}
+        if combo <= 0:
+            return 1.00
+        return table.get(combo, 1.45)
+
+    def _rt_get_item_at(self, idx: int, pool: list):
+        while idx >= len(self.rt_deck):
+            extra = list(pool)
+            random.shuffle(extra)
+            self.rt_deck.extend(extra)
+        item = self.rt_deck[idx]
+        if self.config.get("question_type") == "mcq":
+            if idx not in self.rt_mcq_cache:
+                self.rt_mcq_cache[idx] = build_mcq_choices_for_item(item, pool)
+            choices, ans_key = self.rt_mcq_cache[idx]
+        else:
+            choices, ans_key = [], ""
+        return item, choices, ans_key
+
+    def _rt_build_private_prompt(self, uid: int) -> dict:
+        p = self.players[uid]
+        item = p.get("_rt_item")
+        if not item:
+            return {}
+        q_type = self.config.get("question_type", "spelling")
+        now = time.time()
+        q_rem = max(0.0, p.get("_rt_q_deadline", now) - now)
+        words_split = item["text"].split()
+        if q_type == "mcq":
+            return {
+                "question_type": "mcq",
+                "q_seq": p.get("_rt_q_idx", 0) + 1,
+                "q_remaining_sec": round(q_rem, 2),
+                "type": item["type"],
+                "pos": item["pos"],
+                "word": item["text"],
+                "phonetic": item["phonetic"],
+                "level": item["level"],
+                "word_count": len(words_split),
+                "choices": p.get("_rt_choices", []),
+            }
+        return {
+            "question_type": "spelling",
+            "q_seq": p.get("_rt_q_idx", 0) + 1,
+            "q_remaining_sec": round(q_rem, 2),
+            "type": item["type"],
+            "pos": item["pos"],
+            "zh": item["zh"],
+            "level": item["level"],
+            "word_count": len(words_split),
+            "outline": build_duel_word_outline(item["text"]),
+        }
+
+    async def _rt_deal_question_to_player(self, uid: int, idx: int, pool: list):
+        if uid not in self.players or self.status != "playing":
+            return
+        p = self.players[uid]
+        item, choices, ans_key = self._rt_get_item_at(idx, pool)
+        t_limit = float(self.config["time_limit"])
+        now = time.time()
+        p["_rt_q_idx"] = idx
+        p["_rt_item"] = item
+        p["_rt_choices"] = choices
+        p["_rt_ans_key"] = ans_key
+        p["_rt_q_start"] = now
+        p["_rt_q_deadline"] = now + t_limit
+        p["_rt_cooldown_until"] = 0.0
+        p["_rt_advancing"] = False
+
+        ws = self.connections.get(uid)
+        if ws and not ws.closed:
+            await ws.send_json({
+                "type": "rt_next_question",
+                "prompt": self._rt_build_private_prompt(uid),
+                "room": self.public_state(),
+            })
+
+    async def _rt_trigger_wrong_pause(self, uid: int, guess_str: str, reason: str, pool: list):
+        if uid not in self.players or self.status != "playing":
+            return
+        p = self.players[uid]
+        if p.get("_rt_advancing"):
+            return
+        p["_rt_advancing"] = True
+        now = time.time()
+        pause_sec = 0.55
+        p["combo"] = 0
+        p["last_wrong"] = True
+        p["_rt_cooldown_until"] = now + pause_sec
+
+        item = p.get("_rt_item") or {}
+        ans_key = p.get("_rt_ans_key") or ""
+        ws = self.connections.get(uid)
+        if ws and not ws.closed:
+            await ws.send_json({
+                "type": "rt_wrong_pause",
+                "reason": reason,
+                "guess": guess_str,
+                "pause_ms": int(pause_sec * 1000),
+                "reveal_word": item.get("text", ""),
+                "reveal_zh": item.get("zh", ""),
+                "phonetic": item.get("phonetic", ""),
+                "correct_choice": ans_key,
+            })
+        await self.broadcast("rt_state_sync")
+
+        async def _delayed_next():
+            try:
+                await asyncio.sleep(pause_sec)
+                if self.status == "playing" and uid in self.players:
+                    next_idx = p.get("_rt_q_idx", 0) + 1
+                    await self._rt_deal_question_to_player(uid, next_idx, pool)
+            except asyncio.CancelledError:
+                pass
+
+        asyncio.create_task(_delayed_next())
+
+    async def _simulate_realtime_bot(self, bot_uid: int, pool: list):
+        try:
+            while self.status == "playing" and bot_uid in self.players:
+                bp = self.players[bot_uid]
+                now = time.time()
+                cd = bp.get("_rt_cooldown_until", 0.0)
+                if now < cd or bp.get("_rt_advancing"):
+                    await asyncio.sleep(0.1)
+                    continue
+                item = bp.get("_rt_item")
+                if not item:
+                    await asyncio.sleep(0.1)
+                    continue
+                q_idx_snapshot = bp.get("_rt_q_idx", 0)
+                t_limit = float(self.config["time_limit"])
+                is_mcq, solve_prob, min_d, max_d = self._compute_bot_params(bot_uid, item["level"], t_limit)
+                delay = random.uniform(min_d, max_d)
+                await asyncio.sleep(delay)
+                if self.status != "playing" or bot_uid not in self.players:
+                    break
+                # Ensure bot is still on the same question (didn't already time out)
+                if bp.get("_rt_q_idx", -1) != q_idx_snapshot or bp.get("_rt_advancing"):
+                    continue
+                if random.random() <= solve_prob:
+                    ans = bp.get("_rt_ans_key") if is_mcq else item["text"]
+                    await self.submit_realtime_guess(bot_uid, ans, pool)
+                else:
+                    if is_mcq:
+                        wrong_keys = [k for k in ("A", "B", "C", "D") if k != bp.get("_rt_ans_key")]
+                        await self.submit_realtime_guess(bot_uid, random.choice(wrong_keys), pool)
+                    else:
+                        await self.submit_realtime_guess(bot_uid, item["text"][:-1] + "x", pool)
+        except asyncio.CancelledError:
+            pass
+
+    async def submit_realtime_guess(self, uid: int, guess_raw: str, pool: list = None):
+        if self.status != "playing" or uid not in self.players:
+            return
+        p = self.players[uid]
+        now = time.time()
+        if p.get("_rt_advancing") or now < p.get("_rt_cooldown_until", 0.0):
+            return
+        item = p.get("_rt_item")
+        if not item:
+            return
+
+        cleaned_raw = (guess_raw or "").strip()
+        if not cleaned_raw:
+            return
+
+        if pool is None:
+            pool = filter_pool_by_config(self.config)
+
+        is_mcq = self.config.get("question_type") == "mcq"
+        if is_mcq:
+            choice_key = cleaned_raw.upper()
+            if choice_key not in ("A", "B", "C", "D"):
+                return
+            is_correct = (choice_key == p.get("_rt_ans_key"))
+            shown_guess = choice_key
+        else:
+            is_correct = (normalize_answer(cleaned_raw) == normalize_answer(item["text"]))
+            shown_guess = cleaned_raw
+
+        p["attempts"] += 1
+        if not is_correct:
+            await self._rt_trigger_wrong_pause(uid, shown_guess, "wrong", pool)
+            return
+
+        # Correct answer! Compute speed + balanced combo damage and check simultaneous Clash/Block!
+        t_limit = float(self.config["time_limit"])
+        elapsed = max(0.08, now - p.get("_rt_q_start", now))
+        speed_ratio = max(0.0, min(1.0, (t_limit - elapsed) / t_limit))
+
+        p["combo"] = p.get("combo", 0) + 1
+        p["max_combo"] = max(p.get("max_combo", 0), p["combo"])
+        p["solved_count"] = p.get("solved_count", 0) + 1
+        p["last_wrong"] = False
+
+        mult = self._rt_combo_multiplier(p["combo"])
+        base_power = 330.0 + 60.0 * speed_ratio
+        raw_dmg = int(round(base_power * mult))
+        p["total_score"] += raw_dmg
+
+        opp = next((x for x in self.players.values() if x["id"] != uid), None)
+        opp_uid = opp["id"] if opp else uid
+
+        # Underdog comeback shield: +18% block efficiency when trailing by >= 1800 HP
+        shield_bonus = 1.18 if (opp and (opp["hp"] - p["hp"]) >= 1800) else 1.0
+        shield_budget = int(round(raw_dmg * shield_bonus))
+        blocked_amt = 0
+        remaining_attacks = []
+        for atk in self.rt_pending_attacks:
+            if atk["to_uid"] == uid and shield_budget > 0:
+                cancel = min(atk["dmg"], shield_budget)
+                atk["dmg"] -= cancel
+                shield_budget -= cancel
+                blocked_amt += cancel
+                if atk["dmg"] > 0:
+                    remaining_attacks.append(atk)
+            else:
+                remaining_attacks.append(atk)
+        self.rt_pending_attacks = remaining_attacks
+        p["blocked_total"] = p.get("blocked_total", 0) + blocked_amt
+
+        # Convert any unused attack energy back to outgoing counter-attack
+        net_outgoing = int(round(shield_budget / shield_bonus)) if shield_budget > 0 else 0
+        clash_window = 0.90
+        if net_outgoing > 0 and opp:
+            self.rt_attack_seq += 1
+            self.rt_pending_attacks.append({
+                "id": self.rt_attack_seq,
+                "from_uid": uid,
+                "to_uid": opp_uid,
+                "dmg": net_outgoing,
+                "combo": p["combo"],
+                "mult": mult,
+                "land_ts": now + clash_window,
+            })
+
+        await self.broadcast("rt_combat_event", {
+            "actor_id": uid,
+            "actor_nickname": p["nickname"],
+            "target_id": opp_uid,
+            "combo": p["combo"],
+            "mult": mult,
+            "raw_dmg": raw_dmg,
+            "blocked_amt": blocked_amt,
+            "queued_dmg": net_outgoing,
+            "elapsed": round(elapsed, 2),
+        })
+
+        # Immediately deal next question to this player with zero pause!
+        next_idx = p.get("_rt_q_idx", 0) + 1
+        await self._rt_deal_question_to_player(uid, next_idx, pool)
+
+    async def _realtime_match_loop(self):
+        try:
+            pool = filter_pool_by_config(self.config)
+            self.rt_deck = list(pool)
+            random.shuffle(self.rt_deck)
+            self.rt_mcq_cache = {}
+            self.rt_pending_attacks = []
+
+            self.status = "countdown"
+            await self.broadcast("match_countdown", {"seconds": 3})
+            await asyncio.sleep(3.0)
+
+            if len(self.connections) == 0:
+                return
+
+            max_r = int(self.config.get("max_rounds", 10) or 0)
+            match_duration = 180.0 if max_r == 0 else max(60.0, min(300.0, max_r * 15.0))
+            self.status = "playing"
+            self.round_no = 1
+            self.rt_match_deadline_ts = time.time() + match_duration
+
+            await self.broadcast("rt_match_start", {"duration_sec": match_duration})
+            for uid in list(self.players.keys()):
+                await self._rt_deal_question_to_player(uid, 0, pool)
+
+            bots = [p for p in self.players.values() if p["is_bot"]]
+            if bots:
+                self.bot_task = asyncio.create_task(self._simulate_realtime_bot(bots[0]["id"], pool))
+
+            while self.status == "playing":
+                if len(self.connections) == 0:
+                    break
+                now = time.time()
+
+                # 1. Land any pending unblocked attacks whose 0.90s clash window elapsed
+                still_pending = []
+                landed_events = []
+                for atk in self.rt_pending_attacks:
+                    if now >= atk["land_ts"]:
+                        target_p = self.players.get(atk["to_uid"])
+                        if target_p and atk["dmg"] > 0:
+                            target_p["hp"] = max(0, target_p["hp"] - atk["dmg"])
+                            landed_events.append(atk)
+                    else:
+                        still_pending.append(atk)
+                self.rt_pending_attacks = still_pending
+
+                for ev in landed_events:
+                    await self.broadcast("rt_damage_landed", {
+                        "from_uid": ev["from_uid"],
+                        "to_uid": ev["to_uid"],
+                        "dmg": ev["dmg"],
+                        "combo": ev["combo"],
+                        "mult": ev["mult"],
+                    })
+
+                # 2. Check KO / Forfeit / Match clock end
+                plist = list(self.players.values())
+                if any(p["hp"] <= 0 for p in plist) or any(p.get("forfeited") for p in plist) or now >= self.rt_match_deadline_ts:
+                    if self.bot_task and not self.bot_task.done():
+                        self.bot_task.cancel()
+                    await asyncio.sleep(1.2)
+                    await self._finish_match()
+                    break
+
+                # 3. Check individual per-question timeouts
+                for uid, p in list(self.players.items()):
+                    if not p.get("_rt_advancing") and now >= p.get("_rt_q_deadline", now + 999):
+                        await self._rt_trigger_wrong_pause(uid, "", "timeout", pool)
+
+                await asyncio.sleep(0.10)
+        except asyncio.CancelledError:
+            pass
+        finally:
+            if self.bot_task and not self.bot_task.done():
+                self.bot_task.cancel()
+
     async def submit_guess(self, uid: int, guess_raw: str):
+        if self.config.get("mode") == "realtime":
+            await self.submit_realtime_guess(uid, guess_raw)
+            return
         if self.status != "playing" or uid not in self.players or not self.current_item:
             return
         p = self.players[uid]
@@ -703,7 +1088,7 @@ class DuelRoom:
                 winner_id = p2["id"]
             elif p2.get("forfeited") and not p1.get("forfeited"):
                 winner_id = p1["id"]
-            elif self.config["mode"] == "hp":
+            elif self.config["mode"] in ("hp", "realtime"):
                 if p1["hp"] != p2["hp"]:
                     winner_id = p1["id"] if p1["hp"] > p2["hp"] else p2["id"]
                 elif p1["total_score"] != p2["total_score"]:
@@ -844,6 +1229,12 @@ async def handle_ws_session(ws: WebSocketConnection):
                     room.connections[ws.user["id"]] = ws
                     ws.room_code = code
                 await room.broadcast("room_joined")
+                if room.status == "playing" and room.config.get("mode") == "realtime" and ws.user["id"] in room.players:
+                    await ws.send_json({
+                        "type": "rt_next_question",
+                        "prompt": room._rt_build_private_prompt(ws.user["id"]),
+                        "room": room.public_state(),
+                    })
 
             elif action == "update_config":
                 room = ROOMS.get(ws.room_code or "")

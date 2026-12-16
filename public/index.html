@@ -397,7 +397,7 @@
           <div class="duel-badge">即時單字片語對戰</div>
           <h2>學測單字片語對決競技場</h2>
           <p class="muted">
-            支援<strong>看中文拼英文</strong>與<strong>看英文四選一選中文</strong>兩種對決題型！在 <strong>6000Hp血量對決制</strong>中，先答出正解將觸發對手 <strong>10 秒緊急倒數</strong>，依速度差距與後期回合倍率（最高 3x）重創對手血條；也可切換為<strong>固定局數積分對決制</strong>。
+            支援<strong>6000Hp血量對決制</strong>、<strong>即時連擊對決制（連續作答・同步格擋・連擊加成）</strong>與<strong>固定局數積分對決制</strong>！可自由搭配<strong>看中文拼英文</strong>或<strong>看英文四選一</strong>，並提供 <strong>3 秒／5 秒極限快答</strong>速度設定。
           </p>
 
           <div class="duel-profile-box" id="duelProfileSummary"></div>
@@ -449,6 +449,7 @@
               <label>對決模式</label>
               <select id="duelModeSelect">
                 <option value="hp">6000Hp血量對決制</option>
+                <option value="realtime">即時連擊對決制（連續搶答・同步格擋）</option>
                 <option value="score">固定局數積分對決制（比總分）</option>
               </select>
             </div>
@@ -464,6 +465,8 @@
             <div class="form-field">
               <label>每題作答時間</label>
               <select id="duelTimeSelect">
+                <option value="3">3 秒（神速反應）</option>
+                <option value="5">5 秒（極限快答）</option>
                 <option value="10">10 秒（快問快答）</option>
                 <option value="15">15 秒（極速高壓）</option>
                 <option value="20">20 秒</option>
@@ -547,7 +550,7 @@
           </div>
           <button type="button" class="btn btn-outline btn-sm" id="stopPracticeBtn">結束練習返回等待室</button>
         </div>
-        <div class="duel-hud card">
+        <div class="duel-hud card" id="duelHudCard">
           <div class="duel-player-hud" id="hudLeft"></div>
           <div class="duel-center-hud">
             <div class="duel-round-pill" id="duelRoundLabel">ROUND 1</div>
@@ -555,12 +558,20 @@
             <div class="duel-timer-ring" id="duelTimerBox">
               <span id="duelTimerSec">25.0</span>
             </div>
+            <div class="duel-rt-clock muted" id="duelRtMatchClock" hidden>對決剩餘 02:30</div>
             <div class="duel-panic-alert" id="duelPanicBanner" hidden>對手已答對！10秒緊急倒數！</div>
           </div>
           <div class="duel-player-hud right" id="hudRight"></div>
         </div>
 
+        <div class="duel-clash-banner" id="duelClashFeed" hidden></div>
+
         <div class="card duel-question-card" id="duelQuestionCard">
+          <div class="rt-wrong-overlay" id="rtWrongOverlay" hidden>
+            <div class="rt-wrong-tag" id="rtWrongReason">答錯暫停 0.55 秒</div>
+            <div class="rt-wrong-ans" id="rtWrongAnswerText"></div>
+            <div class="rt-wrong-bar"><div class="rt-wrong-bar-fill" id="rtWrongBarFill"></div></div>
+          </div>
           <div class="duel-no-hint-tag" id="duelRuleTag">對決模式：顯示首尾字母與字長底線（無範例句、無發音提示）</div>
           <div class="duel-q-meta" id="duelQMeta">單字</div>
           <div class="fc-pos-badge" id="duelQPos">n.</div>

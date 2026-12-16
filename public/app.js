@@ -56,6 +56,11 @@ const state = {
   duelTags: new Set(),
   duelTimerHandle: null,
   duelClientDeadline: 0,
+  rtPrompt: null,
+  rtMatchDeadline: 0,
+  rtWrongTimer: null,
+  displayedHp: new Map(),
+  hpAnimFrames: new Map(),
 };
 
 // ============================================================================
@@ -1213,6 +1218,110 @@ function wsSend(obj) {
   }
 }
 
+function spawnHudFloatPopup(uid, text, kind = 'is-dmg') {
+  const slotEl = document.querySelector(`.duel-player-hud[data-uid="${uid}"] .dmg-float-layer`);
+  if (!slotEl) return;
+  const pill = document.createElement('span');
+  pill.className = `dmg-float-pill ${kind}`;
+  pill.textContent = text;
+  slotEl.innerHTML = '';
+  slotEl.appendChild(pill);
+  setTimeout(() => {
+    if (pill.parentNode === slotEl) pill.remove();
+  }, 1500);
+}
+
+function triggerHudFlashClass(uid, cls, durationMs = 560) {
+  const hudEl = document.querySelector(`.duel-player-hud[data-uid="${uid}"]`);
+  if (!hudEl) return;
+  hudEl.classList.remove('hud-hit-flash', 'hud-heavy-hit', 'hud-block-flash');
+  void hudEl.offsetWidth;
+  hudEl.classList.add(cls);
+  setTimeout(() => hudEl.classList.remove(cls), durationMs);
+}
+
+function animateRollingHpNumber(uid, numEl, fromHp, toHp, startHp) {
+  const oldFrame = state.hpAnimFrames.get(uid);
+  if (oldFrame) cancelAnimationFrame(oldFrame);
+  const t0 = performance.now();
+  const dur = 640;
+  numEl.classList.add('is-draining');
+
+  function step(now) {
+    const p = Math.min(1, (now - t0) / dur);
+    const eased = 1 - Math.pow(1 - p, 3);
+    const cur = Math.round(fromHp + (toHp - fromHp) * eased);
+    numEl.textContent = `${cur} / ${startHp} HP`;
+    if (p < 1) {
+      state.hpAnimFrames.set(uid, requestAnimationFrame(step));
+    } else {
+      numEl.textContent = `${toHp} / ${startHp} HP`;
+      numEl.classList.remove('is-draining');
+      state.hpAnimFrames.delete(uid);
+    }
+  }
+  state.hpAnimFrames.set(uid, requestAnimationFrame(step));
+}
+
+function setClashFeedBanner(text, variant = '') {
+  const el = document.getElementById('duelClashFeed');
+  if (!el) return;
+  if (!text) {
+    el.hidden = true;
+    return;
+  }
+  el.hidden = false;
+  el.className = `duel-clash-banner ${variant}`.trim();
+  el.textContent = text;
+}
+
+function showRealtimeWrongPauseOverlay(msg) {
+  const ov = document.getElementById('rtWrongOverlay');
+  const reasonEl = document.getElementById('rtWrongReason');
+  const ansEl = document.getElementById('rtWrongAnswerText');
+  const fillEl = document.getElementById('rtWrongBarFill');
+  if (!ov) return;
+
+  if (state.rtWrongTimer) clearTimeout(state.rtWrongTimer);
+  const pauseMs = msg.pause_ms || 550;
+  const isMcq = state.duelRoom && state.duelRoom.config && state.duelRoom.config.question_type === 'mcq';
+
+  if (isMcq) {
+    document.querySelectorAll('#duelMcqGrid .duel-mcq-opt').forEach((btn) => {
+      btn.disabled = true;
+      if (msg.correct_choice && btn.dataset.mcqkey === msg.correct_choice) {
+        btn.classList.add('is-correct');
+      } else if (msg.guess && btn.dataset.mcqkey === msg.guess) {
+        btn.classList.add('is-wrong');
+      }
+    });
+  } else {
+    document.getElementById('duelGuessInput').disabled = true;
+    document.getElementById('duelSubmitBtn').disabled = true;
+  }
+
+  reasonEl.textContent = msg.reason === 'timeout'
+    ? '逾時未答（連擊歸零・0.55 秒後下一題）'
+    : '答錯暫停 0.55 秒（連擊歸零）';
+  ansEl.textContent = msg.correct_choice
+    ? `正解：(${msg.correct_choice}) ${msg.reveal_zh} — ${msg.reveal_word}`
+    : `正解：${msg.reveal_word} — ${msg.reveal_zh}`;
+
+  ov.hidden = false;
+  fillEl.style.transition = 'none';
+  fillEl.style.transform = 'scaleX(1)';
+  requestAnimationFrame(() => {
+    requestAnimationFrame(() => {
+      fillEl.style.transition = `transform ${pauseMs}ms linear`;
+      fillEl.style.transform = 'scaleX(0)';
+    });
+  });
+
+  state.rtWrongTimer = setTimeout(() => {
+    ov.hidden = true;
+  }, pauseMs + 60);
+}
+
 function handleDuelWsMessage(msg) {
   if (msg.type === 'error') {
     showToast(msg.message);
@@ -1226,9 +1335,17 @@ function handleDuelWsMessage(msg) {
 
   if (msg.type === 'left_room') {
     state.duelRoom = null;
+    state.rtPrompt = null;
+    state.displayedHp.clear();
     stopClientDuelTimer();
+    setClashFeedBanner('');
     renderDuelViews();
     wsSend({ action: 'list_rooms' });
+    return;
+  }
+
+  if (msg.type === 'rt_wrong_pause') {
+    showRealtimeWrongPauseOverlay(msg);
     return;
   }
 
@@ -1264,7 +1381,10 @@ function handleDuelWsMessage(msg) {
   }
 
   if (msg.type === 'practice_interrupted') {
+    state.rtPrompt = null;
+    state.displayedHp.clear();
     stopClientDuelTimer();
+    setClashFeedBanner('');
     renderDuelViews();
     showToast(`真人對手 ${msg.challenger_nickname} 已加入房間！已自動返回等待室準備對決`);
     return;
@@ -1272,12 +1392,19 @@ function handleDuelWsMessage(msg) {
 
   if (msg.type === 'room_joined' || msg.type === 'config_updated' || msg.type === 'player_left') {
     if (state.duelRoom && state.duelRoom.status === 'lobby') {
+      state.rtPrompt = null;
+      state.displayedHp.clear();
       stopClientDuelTimer();
+      setClashFeedBanner('');
     }
     renderDuelViews();
   } else if (msg.type === 'match_countdown') {
     state.duelMcqPicked = '';
     state.duelRenderedRound = -1;
+    state.rtPrompt = null;
+    state.displayedHp.clear();
+    setClashFeedBanner('');
+    document.getElementById('rtWrongOverlay').hidden = true;
     renderDuelViews();
     document.getElementById('duelFinishCard').hidden = true;
     document.getElementById('duelRoundSummary').hidden = true;
@@ -1286,9 +1413,55 @@ function handleDuelWsMessage(msg) {
     document.getElementById('duelQZh').textContent = `對決將於 ${msg.seconds} 秒後開始`;
     document.getElementById('duelGuessInput').disabled = true;
     document.getElementById('duelSubmitBtn').disabled = true;
+  } else if (msg.type === 'rt_match_start') {
+    state.rtMatchDeadline = performance.now() + (msg.duration_sec || 180) * 1000;
+    document.getElementById('duelFinishCard').hidden = true;
+    document.getElementById('duelRoundSummary').hidden = true;
+    document.getElementById('rtWrongOverlay').hidden = true;
+    setClashFeedBanner('即時連擊對決開始！連續答對累積連擊傷害，0.9 秒內同步答對即可格擋對手攻擊！');
+    renderDuelViews();
+  } else if (msg.type === 'rt_next_question') {
+    state.rtPrompt = msg.prompt;
+    state.duelMcqPicked = '';
+    state.duelRenderedRound = -1;
+    document.getElementById('rtWrongOverlay').hidden = true;
+    document.getElementById('duelRoundSummary').hidden = true;
+    document.getElementById('duelFinishCard').hidden = true;
+    document.getElementById('duelLiveStatus').textContent = '';
+    renderDuelViews();
+    startClientDuelTimer(msg.prompt.q_remaining_sec || state.duelRoom.config.time_limit);
+    const isMcq = msg.prompt.question_type === 'mcq';
+    const inp = document.getElementById('duelGuessInput');
+    inp.value = '';
+    inp.disabled = isMcq;
+    document.getElementById('duelSubmitBtn').disabled = isMcq;
+    if (!isMcq) inp.focus();
+  } else if (msg.type === 'rt_combat_event') {
+    renderDuelArenaHUD();
+    if (msg.blocked_amt > 0) {
+      triggerHudFlashClass(msg.actor_id, 'hud-block-flash', 520);
+      spawnHudFloatPopup(msg.actor_id, `格擋抵銷 ${msg.blocked_amt}`, 'is-block');
+      if (msg.queued_dmg > 0) {
+        setClashFeedBanner(`${msg.actor_nickname} (${msg.combo} 連擊) 同步格擋抵銷 ${msg.blocked_amt} 傷害，並反擊 ${msg.queued_dmg}！`, 'is-block');
+      } else {
+        setClashFeedBanner(`${msg.actor_nickname} 同步答對！完美格擋抵銷 ${msg.blocked_amt} 點傷害！`, 'is-block');
+      }
+    } else if (msg.queued_dmg > 0) {
+      const multTxt = msg.combo >= 2 ? `（${msg.combo} 連擊 ${msg.mult.toFixed(2)}x）` : '';
+      setClashFeedBanner(`${msg.actor_nickname} 答對發動 ${msg.queued_dmg} 傷害攻擊${multTxt} — 0.9 秒內答對即可格擋！`);
+    }
+  } else if (msg.type === 'rt_damage_landed') {
+    renderDuelArenaHUD();
+    const isCrit = msg.combo >= 3 || msg.dmg >= 430;
+    const tagTxt = msg.combo >= 2 ? `${msg.combo}連擊 -${msg.dmg} HP` : `-${msg.dmg} HP`;
+    spawnHudFloatPopup(msg.to_uid, tagTxt, isCrit ? 'is-crit' : 'is-dmg');
+    setClashFeedBanner(`攻擊命中！造成 -${msg.dmg} HP 傷害${msg.combo >= 2 ? `（${msg.combo} 連擊 ${msg.mult.toFixed(2)}x）` : ''}`, isCrit ? 'is-heavy' : '');
+  } else if (msg.type === 'rt_state_sync') {
+    renderDuelArenaHUD();
   } else if (msg.type === 'round_start') {
     state.duelMcqPicked = '';
     state.duelRenderedRound = -1;
+    setClashFeedBanner('');
     renderDuelViews();
     startClientDuelTimer(state.duelRoom.remaining_sec);
     document.getElementById('duelRoundSummary').hidden = true;
@@ -1314,6 +1487,7 @@ function handleDuelWsMessage(msg) {
     renderDuelRoundSummary(msg.summary);
   } else if (msg.type === 'match_finished') {
     stopClientDuelTimer();
+    document.getElementById('rtWrongOverlay').hidden = true;
     renderDuelArenaHUD();
     renderDuelFinishPodium(msg.winner_id, msg.rating_changes || {});
     if (state.token) {
@@ -1331,13 +1505,18 @@ function renderOpenRoomsList(rooms) {
     box.innerHTML = `<div class="muted">目前沒有等待中的公開房間，立即建立一間邀請朋友或與 AI 對手對決吧！</div>`;
     return;
   }
+  const modeLabel = (m) => {
+    if (m === 'realtime') return '即時連擊對決制';
+    if (m === 'hp') return '6000Hp血量對決制';
+    return '積分制';
+  };
   box.innerHTML = rooms.map((r) => `
     <div class="open-room-item">
       <div style="display:flex;align-items:center;gap:10px;">
         ${renderAvatarCircleHtml(r.host_avatar_image, r.host_avatar_bg, r.host_nickname, 36, 0.95)}
         <div>
           <strong>${escapeHtml(r.host_nickname)} 的房間 <span class="tag-badge">Rating ${r.host_rating || 1000}</span></strong>
-          <div class="muted">房號：<code>${escapeHtml(r.code)}</code> ｜ ${r.mode === 'hp' ? '6000Hp血量對決制' : '積分制'} ｜ ${r.question_type === 'mcq' ? '四選一對決' : '拼字對決'} ｜ 每題 ${r.time_limit} 秒${r.is_practicing ? ' ｜ 房主 AI 暖身中（可直接加入開戰）' : ''}</div>
+          <div class="muted">房號：<code>${escapeHtml(r.code)}</code> ｜ ${modeLabel(r.mode)} ｜ ${r.question_type === 'mcq' ? '四選一對決' : '拼字對決'} ｜ 每題 ${r.time_limit} 秒${r.is_practicing ? ' ｜ 房主 AI 暖身中（可直接加入開戰）' : ''}</div>
         </div>
       </div>
       <button type="button" class="btn btn-primary btn-sm join-open-room-btn" data-code="${escapeHtml(r.code)}">加入對決</button>
@@ -1454,6 +1633,106 @@ function toggleDuelTag(tag) {
   pushHostDuelConfig();
 }
 
+function updatePersistentHudSide(slotId, p, r) {
+  const slotEl = document.getElementById(slotId);
+  if (!slotEl) return;
+  if (!p) {
+    slotEl.innerHTML = '';
+    slotEl.removeAttribute('data-uid');
+    return;
+  }
+
+  const mode = r.config.mode;
+  const usesHp = mode === 'hp' || mode === 'realtime';
+  const startHp = r.config.start_hp || 6000;
+  const uidKey = String(p.id);
+
+  if (slotEl.dataset.uid !== uidKey || slotEl.dataset.mode !== mode) {
+    slotEl.dataset.uid = uidKey;
+    slotEl.dataset.mode = mode;
+    slotEl.innerHTML = `
+      <div class="dmg-float-layer"></div>
+      <div class="hud-user-row">
+        <div class="hud-avatar-wrap">${renderAvatarCircleHtml(p.avatar_image, p.avatar_bg, p.nickname, 42, 1.1)}</div>
+        <div>
+          <div class="hud-name-line" style="font-weight:800;"></div>
+          <div class="hp-numbers"></div>
+        </div>
+      </div>
+      ${usesHp ? `<div class="hp-bar-outer"><div class="hp-bar-trail" style="width:100%"></div><div class="hp-bar-inner" style="width:100%"></div></div>` : ''}
+      <div class="hud-sub-badges"></div>
+    `;
+    state.displayedHp.set(p.id, p.hp);
+  }
+
+  const nameLine = slotEl.querySelector('.hud-name-line');
+  const numEl = slotEl.querySelector('.hp-numbers');
+  const subEl = slotEl.querySelector('.hud-sub-badges');
+
+  let statusTag = '';
+  if (mode === 'realtime') {
+    statusTag = `<span style="color:#a5b4fc;font-size:0.78rem;">[答對 ${p.solved_count || 0} 題]</span>`;
+  } else if (p.round_solved) {
+    statusTag = `<span style="color:#34d399;font-size:0.8rem;">[已答對 ${p.round_time}s]</span>`;
+  } else if (p.round_locked) {
+    statusTag = `<span style="color:#f87171;font-size:0.8rem;">[已作答]</span>`;
+  }
+  nameLine.innerHTML = `${escapeHtml(p.nickname)} ${statusTag}`;
+
+  if (usesHp) {
+    const innerBar = slotEl.querySelector('.hp-bar-inner');
+    const trailBar = slotEl.querySelector('.hp-bar-trail');
+    const prevHp = state.displayedHp.has(p.id) ? state.displayedHp.get(p.id) : p.hp;
+    const pct = Math.max(0, Math.min(100, (p.hp / startHp) * 100));
+    const barCls = pct <= 30 ? 'hp-low' : (pct <= 60 ? 'hp-mid' : '');
+
+    innerBar.className = `hp-bar-inner ${barCls}`.trim();
+    innerBar.style.width = `${pct}%`;
+
+    if (p.hp < prevHp) {
+      const dmgTaken = prevHp - p.hp;
+      const prevPct = Math.max(0, Math.min(100, (prevHp / startHp) * 100));
+      trailBar.style.transition = 'none';
+      trailBar.style.width = `${prevPct}%`;
+      setTimeout(() => {
+        trailBar.style.transition = 'width 0.68s cubic-bezier(0.22, 1, 0.36, 1)';
+        trailBar.style.width = `${pct}%`;
+      }, 260);
+
+      animateRollingHpNumber(p.id, numEl, prevHp, p.hp, startHp);
+      const isHeavy = dmgTaken >= 850 || (mode === 'realtime' && dmgTaken >= 430);
+      triggerHudFlashClass(p.id, isHeavy ? 'hud-heavy-hit' : 'hud-hit-flash', isHeavy ? 620 : 480);
+
+      if (mode === 'hp') {
+        const multTxt = r.multiplier > 1.0 ? `${r.multiplier.toFixed(1)}x ` : '';
+        spawnHudFloatPopup(p.id, `${multTxt}-${dmgTaken} HP`, isHeavy ? 'is-crit' : 'is-dmg');
+      }
+      state.displayedHp.set(p.id, p.hp);
+    } else if (p.hp > prevHp) {
+      trailBar.style.transition = 'none';
+      trailBar.style.width = `${pct}%`;
+      numEl.textContent = `${p.hp} / ${startHp} HP`;
+      state.displayedHp.set(p.id, p.hp);
+    } else if (!state.hpAnimFrames.has(p.id)) {
+      numEl.textContent = `${p.hp} / ${startHp} HP`;
+    }
+  } else {
+    numEl.textContent = `${p.total_score} 分`;
+  }
+
+  const badges = [];
+  if (mode === 'realtime') {
+    if ((p.combo || 0) >= 2) {
+      const cMult = { 2: '1.10x', 3: '1.20x', 4: '1.28x', 5: '1.35x', 6: '1.40x' }[p.combo] || '1.45x MAX';
+      badges.push(`<span class="combo-badge-pill">${p.combo} COMBO (${cMult})</span>`);
+    }
+    if ((p.incoming_dmg || 0) > 0) {
+      badges.push(`<span class="incoming-warning-pill">即將受擊 ${p.incoming_dmg}！答對格擋</span>`);
+    }
+  }
+  subEl.innerHTML = badges.join('');
+}
+
 function renderDuelArenaHUD() {
   const r = state.duelRoom;
   if (!r) return;
@@ -1466,38 +1745,28 @@ function renderDuelArenaHUD() {
       hintEl.textContent = `房號 ${r.code} 仍開放等待中，真人對手加入時將自動返回房間開戰`;
     }
   }
-  const maxR = r.config.max_rounds > 0 ? ` / ${r.config.max_rounds}` : '';
-  document.getElementById('duelRoundLabel').textContent = `ROUND ${Math.max(1, r.round_no)}${maxR}`;
-  document.getElementById('duelMultLabel').textContent =
-    r.config.mode === 'hp' ? `${r.multiplier.toFixed(1)}x 傷害倍率` : '積分對決模式';
-  document.getElementById('duelPanicBanner').hidden = !r.panic_triggered;
-  document.getElementById('duelTimerBox').classList.toggle('panic', !!r.panic_triggered);
 
-  const p1 = r.players[0];
-  const p2 = r.players[1];
+  const isRt = r.config.mode === 'realtime';
+  const rtClockEl = document.getElementById('duelRtMatchClock');
+  if (isRt) {
+    const qSeq = (state.rtPrompt && state.rtPrompt.q_seq) ? state.rtPrompt.q_seq : 1;
+    document.getElementById('duelRoundLabel').textContent = `即時對決 ・ 第 ${qSeq} 題`;
+    document.getElementById('duelMultLabel').textContent = '連擊 & 同步格擋';
+    document.getElementById('duelPanicBanner').hidden = true;
+    document.getElementById('duelTimerBox').classList.remove('panic');
+    if (rtClockEl) rtClockEl.hidden = r.status !== 'playing';
+  } else {
+    const maxR = r.config.max_rounds > 0 ? ` / ${r.config.max_rounds}` : '';
+    document.getElementById('duelRoundLabel').textContent = `ROUND ${Math.max(1, r.round_no)}${maxR}`;
+    document.getElementById('duelMultLabel').textContent =
+      r.config.mode === 'hp' ? `${r.multiplier.toFixed(1)}x 傷害倍率` : '積分對決模式';
+    document.getElementById('duelPanicBanner').hidden = !r.panic_triggered;
+    document.getElementById('duelTimerBox').classList.toggle('panic', !!r.panic_triggered);
+    if (rtClockEl) rtClockEl.hidden = true;
+  }
 
-  const renderHudSide = (p) => {
-    if (!p) return '';
-    const startHp = r.config.start_hp || 6000;
-    const pct = Math.max(0, Math.min(100, (p.hp / startHp) * 100));
-    const barCls = pct <= 28 ? 'hp-low' : (pct <= 58 ? 'hp-mid' : '');
-    const solvedTag = p.round_solved
-      ? `<span style="color:#34d399;font-size:0.8rem;">[已答對 ${p.round_time}s]</span>`
-      : (p.round_locked ? `<span style="color:#f87171;font-size:0.8rem;">[已作答]</span>` : '');
-    return `
-      <div class="hud-user-row">
-        ${renderAvatarCircleHtml(p.avatar_image, p.avatar_bg, p.nickname, 42, 1.1)}
-        <div>
-          <div style="font-weight:800;">${escapeHtml(p.nickname)} ${solvedTag}</div>
-          <div class="hp-numbers">${r.config.mode === 'hp' ? `${p.hp} / ${startHp} HP` : `${p.total_score} 分`}</div>
-        </div>
-      </div>
-      ${r.config.mode === 'hp' ? `<div class="hp-bar-outer"><div class="hp-bar-inner ${barCls}" style="width:${pct}%"></div></div>` : ''}
-    `;
-  };
-
-  document.getElementById('hudLeft').innerHTML = renderHudSide(p1);
-  document.getElementById('hudRight').innerHTML = renderHudSide(p2);
+  updatePersistentHudSide('hudLeft', r.players[0], r);
+  updatePersistentHudSide('hudRight', r.players[1], r);
 }
 
 function renderDuelPrompt() {
@@ -1509,18 +1778,27 @@ function renderDuelPrompt() {
   const ruleTag = document.getElementById('duelRuleTag');
   const qZhEl = document.getElementById('duelQZh');
 
-  if (!r || !r.prompt) {
+  if (!r) return;
+  const isRt = r.config.mode === 'realtime';
+  const pr = isRt ? state.rtPrompt : r.prompt;
+
+  if (!pr) {
     if (patBox) patBox.hidden = true;
     if (mcqGrid) mcqGrid.hidden = true;
     return;
   }
-  const pr = r.prompt;
   const isMcq = pr.question_type === 'mcq';
 
   if (ruleTag) {
-    ruleTag.textContent = isMcq
-      ? '對決模式（四選一）：看英文選出正確中文意思（每局僅限作答 1 次，可按鍵盤 1–4 / A–D）'
-      : '對決模式（拼字）：顯示首尾字母與字長底線（無範例句、無發音提示）';
+    if (isRt) {
+      ruleTag.textContent = isMcq
+        ? '即時連擊對決（四選一）：連續搶答攻擊、0.9秒內同步答對格擋、答錯暫停 0.55 秒顯示正解'
+        : '即時連擊對決（拼字）：連續搶答攻擊、0.9秒內同步答對格擋、答錯暫停 0.55 秒顯示正解';
+    } else {
+      ruleTag.textContent = isMcq
+        ? '對決模式（四選一）：看英文選出正確中文意思（每局僅限作答 1 次，可按鍵盤 1–4 / A–D）'
+        : '對決模式（拼字）：顯示首尾字母與字長底線（無範例句、無發音提示）';
+    }
   }
 
   document.getElementById('duelQMeta').textContent = isMcq
@@ -1528,6 +1806,7 @@ function renderDuelPrompt() {
     : (pr.type === 'phrase' ? `英文片語（共 ${pr.word_count} 個字，以空白分隔）` : '英文單字');
   document.getElementById('duelQPos').textContent = pr.pos;
 
+  const renderKey = isRt ? `rt-${pr.q_seq}` : `tb-${r.round_no}`;
   if (isMcq) {
     qZhEl.classList.add('fc-en-word-title');
     qZhEl.textContent = pr.phonetic ? `${pr.word}  ${pr.phonetic}` : pr.word;
@@ -1538,9 +1817,9 @@ function renderDuelPrompt() {
         mcqGrid.hidden = true;
       } else {
         mcqGrid.hidden = false;
-        if (state.duelRenderedRound !== r.round_no) {
-          state.duelRenderedRound = r.round_no;
-          const me = state.user ? r.players.find((x) => x.id === state.user.id) : null;
+        if (state.duelRenderedRound !== renderKey) {
+          state.duelRenderedRound = renderKey;
+          const me = (!isRt && state.user) ? r.players.find((x) => x.id === state.user.id) : null;
           const locked = !!(me && (me.round_locked || me.round_solved));
           mcqGrid.innerHTML = (pr.choices || []).map((c) => `
             <button type="button" class="mcq-option-btn duel-mcq-opt" data-mcqkey="${escapeHtml(c.key)}" ${locked ? 'disabled' : ''}>
@@ -1584,6 +1863,33 @@ function renderDuelRoundSummary(summary) {
     });
   }
 
+  let geoClashHtml = '';
+  if (r.config.mode === 'hp' && r.players.length === 2 && summary && summary.damages) {
+    const [pa, pb] = r.players;
+    const dmgA = summary.damages[String(pa.id)] || 0;
+    const dmgB = summary.damages[String(pb.id)] || 0;
+    const mult = summary.multiplier || 1.0;
+    if (dmgB > 0) {
+      const diff = Math.max(0, pa.round_score - pb.round_score);
+      geoClashHtml = `
+        <div class="geo-clash-box">
+          <span><strong>${escapeHtml(pa.nickname)}</strong> ${pa.round_score} 分</span>
+          <span class="muted">分差 ${diff} × ${mult.toFixed(1)}x 倍率</span>
+          <span class="geo-clash-dmg-tag">-${dmgB} HP 重擊 ${escapeHtml(pb.nickname)}</span>
+        </div>`;
+    } else if (dmgA > 0) {
+      const diff = Math.max(0, pb.round_score - pa.round_score);
+      geoClashHtml = `
+        <div class="geo-clash-box">
+          <span><strong>${escapeHtml(pb.nickname)}</strong> ${pb.round_score} 分</span>
+          <span class="muted">分差 ${diff} × ${mult.toFixed(1)}x 倍率</span>
+          <span class="geo-clash-dmg-tag">-${dmgA} HP 重擊 ${escapeHtml(pa.nickname)}</span>
+        </div>`;
+    } else {
+      geoClashHtml = `<div class="geo-clash-box"><span class="muted">雙方本局同分（${pa.round_score} 分），互相抵銷 0 傷害</span></div>`;
+    }
+  }
+
   const lines = r.players.map((p) => {
     const dmg = summary && summary.damages ? (summary.damages[String(p.id)] || 0) : 0;
     const dmgHtml = dmg > 0 ? `<strong style="color:#f87171;"> -${dmg} HP</strong>` : '';
@@ -1596,6 +1902,7 @@ function renderDuelRoundSummary(summary) {
     : `${escapeHtml(r.prompt.answer)} <span class="muted">${escapeHtml(r.prompt.phonetic || '')}</span>`;
 
   box.innerHTML = `
+    ${geoClashHtml}
     <div style="font-size:0.85rem;color:#a5b4fc;font-weight:700;">第 ${r.round_no} 局正解揭曉</div>
     <div style="font-size:1.5rem;font-weight:900;font-family:'JetBrains Mono','Noto Sans TC',sans-serif;margin:4px 0;">
       ${ansHeadline}
@@ -1615,16 +1922,20 @@ function renderDuelFinishPodium(winnerId, ratingChanges = {}) {
     ? `勝者：${escapeHtml(winner.nickname)}`
     : '平手！雙方實力相當';
 
+  const usesHp = r.config.mode === 'hp' || r.config.mode === 'realtime';
   const statsRows = r.players.map((p) => {
     const rc = ratingChanges[String(p.id)];
     const rcHtml = rc
       ? ` ｜ Rating ${rc.new} (${rc.delta >= 0 ? '+' : ''}${rc.delta})`
       : (r.is_practice ? ' ｜ 陪練暖身（不計 Rating）' : '');
+    const rtExtra = r.config.mode === 'realtime'
+      ? ` ｜ 答對 ${p.solved_count || 0} 題・最高 ${p.max_combo || 0} 連擊・格擋 ${p.blocked_total || 0}`
+      : '';
     return `
-    <div style="padding:10px 16px;background:var(--bg-input);border-radius:10px;border:1px solid var(--border);display:inline-flex;align-items:center;gap:8px;">
+    <div style="padding:10px 16px;background:var(--bg-input);border-radius:10px;border:1px solid var(--border);display:inline-flex;align-items:center;gap:8px;flex-wrap:wrap;">
       ${renderAvatarCircleHtml(p.avatar_image, p.avatar_bg, p.nickname, 28, 0.8)}
       <strong>${escapeHtml(p.nickname)}</strong>｜
-      ${r.config.mode === 'hp' ? `剩餘 ${p.hp} HP` : ''}（總積分 ${p.total_score} 分）${rcHtml}
+      ${usesHp ? `剩餘 ${p.hp} HP` : ''}（總積分 ${p.total_score} 分）${rtExtra}${rcHtml}
     </div>`;
   }).join('');
 
@@ -1646,10 +1957,22 @@ function startClientDuelTimer(remainingSec) {
   stopClientDuelTimer();
   state.duelClientDeadline = performance.now() + remainingSec * 1000;
   const el = document.getElementById('duelTimerSec');
+  const rtClockEl = document.getElementById('duelRtMatchClock');
+  const timerBox = document.getElementById('duelTimerBox');
   state.duelTimerHandle = setInterval(() => {
-    const rem = Math.max(0, (state.duelClientDeadline - performance.now()) / 1000);
+    const now = performance.now();
+    const rem = Math.max(0, (state.duelClientDeadline - now) / 1000);
     el.textContent = rem.toFixed(1);
-  }, 100);
+    if (state.duelRoom && state.duelRoom.config && state.duelRoom.config.mode === 'realtime') {
+      timerBox.classList.toggle('panic', rem <= 1.8);
+      if (rtClockEl && state.rtMatchDeadline > 0) {
+        const mRem = Math.max(0, Math.ceil((state.rtMatchDeadline - now) / 1000));
+        const mm = String(Math.floor(mRem / 60)).padStart(2, '0');
+        const ss = String(mRem % 60).padStart(2, '0');
+        rtClockEl.textContent = `總時限 ${mm}:${ss}`;
+      }
+    }
+  }, 80);
 }
 
 function stopClientDuelTimer() {
